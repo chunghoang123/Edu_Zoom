@@ -205,6 +205,12 @@ export function clearSession(): void {
   }
 }
 
+function gatewayErrorMessage(status: number): string {
+  return status === 502 || status === 503 || status === 504
+    ? `Máy chủ chưa sẵn sàng (${status}). Hãy kiểm tra backend đã chạy ở cổng 8080 chưa rồi thử lại.`
+    : `Yêu cầu thất bại (${status})`
+}
+
 async function parseError(response: Response): Promise<ApiError> {
   try {
     const body = (await response.json()) as {
@@ -215,14 +221,14 @@ async function parseError(response: Response): Promise<ApiError> {
     return new ApiError(
       response.status,
       body.code ?? `HTTP_${response.status}`,
-      body.message ?? `Yêu cầu thất bại (${response.status})`,
+      body.message ?? gatewayErrorMessage(response.status),
       body.fieldErrors ?? null,
     )
   } catch {
     return new ApiError(
       response.status,
       `HTTP_${response.status}`,
-      `Yêu cầu thất bại (${response.status})`,
+      gatewayErrorMessage(response.status),
     )
   }
 }
