@@ -63,26 +63,21 @@ export function Sidebar({
   }
 
   const isAdmin = user.role === 'ADMIN'
-  const isParent = user.role === 'PARENT'
-  const isStudent = user.role === 'STUDENT' || isParent
+  const isStudent = user.role === 'STUDENT'
   const isTeacher = !isAdmin && !isStudent
   const roleLabel = roleLabels[user.role] ?? 'Thành viên'
 
   const brandSubtitle = isAdmin
     ? 'Cổng Quản trị'
-    : isParent
-      ? 'Cổng Phụ huynh'
-      : isStudent
-        ? 'Góc học tập'
-        : 'Không gian giảng dạy'
+    : isStudent
+      ? 'Góc học tập'
+      : 'Không gian giảng dạy'
 
   const primaryGroupLabel = isAdmin
     ? 'Điều hành tổ chức'
-    : isParent
-      ? 'Theo dõi học tập'
-      : isStudent
-        ? 'Học tập'
-        : 'Giảng dạy'
+    : isStudent
+      ? 'Học tập'
+      : 'Giảng dạy'
 
   const primaryItems: NavItem[] = isAdmin
     ? [
@@ -95,12 +90,12 @@ export function Sidebar({
       ]
     : isStudent
       ? [
-          { page: 'dashboard', label: isParent ? 'Tổng quan của con' : 'Góc học tập', icon: 'home' },
+          { page: 'dashboard', label: 'Góc học tập', icon: 'home' },
           { page: 'schedule', label: 'Thời khóa biểu', icon: 'calendar_month' },
-          { page: 'classes', label: isParent ? 'Lớp học của con' : 'Lớp của tôi', icon: 'group' },
+          { page: 'classes', label: 'Lớp của tôi', icon: 'group' },
           {
             page: 'assignments',
-            label: isParent ? 'Bài tập & Điểm số' : 'Bài tập của tôi',
+            label: 'Bài tập của tôi',
             icon: 'assignment_turned_in',
           },
           { page: 'exams', label: 'Thi trực tuyến', icon: 'quiz' },
@@ -122,10 +117,10 @@ export function Sidebar({
   const resourceItems: NavItem[] = [
     {
       page: 'library',
-      label: isAdmin ? 'Kho học liệu' : isStudent ? 'Tài liệu học tập' : 'Kho giảng dạy',
-      icon: 'folder_open',
+      label: isAdmin ? 'Cloud Drive trường' : isStudent ? 'Cloud Drive học tập' : 'Cloud Drive giảng dạy',
+      icon: 'cloud',
     },
-    { page: 'messages', label: 'Tin nhắn', icon: 'chat_bubble' },
+    { page: 'messages', label: 'Tin nhắn lớp học', icon: 'chat_bubble' },
   ]
 
   const workspaceInitials = organizationName
@@ -173,7 +168,7 @@ export function Sidebar({
             </span>
             <span className="brand-copy">
               <strong>EduRoom</strong>
-              <small>{brandSubtitle}</small>
+              <small>ClassIn · {brandSubtitle}</small>
             </span>
           </button>
           <button type="button" className="sidebar-close" onClick={onClose} aria-label="Đóng menu">

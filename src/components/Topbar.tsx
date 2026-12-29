@@ -142,43 +142,25 @@ export function Topbar({
   const [notifUnread, setNotifUnread] = useState(0)
 
   const isAdmin = user.role === 'ADMIN'
-  const isParent = user.role === 'PARENT'
-  const isStudent = user.role === 'STUDENT' || isParent
+  const isParent = false
+  const isStudent = user.role === 'STUDENT'
   const roleLabel = roleLabels[user.role] ?? 'Thành viên'
 
   const roleBadgeText = isAdmin
-    ? 'Cổng Quản trị'
-    : isParent
-      ? 'Cổng Phụ huynh'
-      : isStudent
-        ? 'Góc học tập'
-        : 'Không gian giảng dạy'
+    ? 'ClassIn · Quản trị Trường'
+    : isStudent
+      ? 'ClassIn · Học sinh'
+      : 'ClassIn · Giáo viên'
 
   const pageLabels: Record<Page, string> = {
-    admin: 'Trung tâm điều hành',
-    dashboard: isAdmin
-      ? 'Giám sát nhanh'
-      : isParent
-        ? 'Tổng quan của con'
-        : isStudent
-          ? 'Góc học tập'
-          : 'Tổng quan dạy học',
+    admin: 'Admin Dashboard',
+    dashboard: isAdmin ? 'Giám sát nhanh' : isStudent ? 'Góc học tập' : 'Tổng quan dạy học',
     schedule: isAdmin ? 'Lịch toàn trường' : isStudent ? 'Thời khóa biểu' : 'Lịch dạy',
-    classes: isAdmin
-      ? 'Lớp học toàn trường'
-      : isParent
-        ? 'Lớp học của con'
-        : isStudent
-          ? 'Lớp của tôi'
-          : 'Lớp đang dạy',
-    assignments: isParent
-      ? 'Bài tập & Điểm số'
-      : isStudent
-        ? 'Bài tập của tôi'
-        : 'Bài tập & Chấm điểm',
-    exams: 'Thi trực tuyến',
-    library: isStudent ? 'Tài liệu học tập' : 'Kho tài liệu',
-    messages: 'Tin nhắn',
+    classes: isAdmin ? 'Lớp học toàn trường' : isStudent ? 'Lớp của tôi' : 'Lớp đang dạy',
+    assignments: isStudent ? 'Bài tập của tôi' : 'Bài tập & Chấm điểm',
+    exams: 'Kiểm tra trực tuyến',
+    library: 'Cloud Drive Học liệu',
+    messages: 'Tin nhắn lớp học',
   }
 
   // Pressing "/" focuses the global search, matching the kbd hint in the field.

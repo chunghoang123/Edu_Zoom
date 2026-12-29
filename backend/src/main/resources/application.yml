@@ -3,6 +3,21 @@ spring:
     name: eduroom-backend
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
+  servlet:
+    multipart:
+      max-file-size: ${EDUROOM_MAX_FILE_SIZE:50MB}
+      max-request-size: ${EDUROOM_MAX_REQUEST_SIZE:55MB}
+  mail:
+    host: ${SMTP_HOST:localhost}
+    port: ${SMTP_PORT:587}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail:
+        smtp:
+          auth: ${SMTP_AUTH:false}
+          starttls:
+            enable: ${SMTP_STARTTLS:false}
   jpa:
     # Giữ EntityManager mở trong request để controller map DTO từ entity lười (lazy) an toàn.
     open-in-view: true
@@ -18,9 +33,49 @@ eduroom:
     access-minutes: ${EDUROOM_JWT_ACCESS_MINUTES:120}
     refresh-days: ${EDUROOM_JWT_REFRESH_DAYS:7}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:*,https://localhost:*,http://127.0.0.1:*,https://127.0.0.1:*,http://10.*:*,https://10.*:*,http://192.168.*:*,https://192.168.*:*,http://172.*:*,https://172.*:*,http://100.*:*,https://100.*:*,https://chung-ai.io.vn,https://*.chung-ai.io.vn}
   seed:
-    enabled: ${SEED_ENABLED:true}
+    enabled: ${SEED_ENABLED:false}
+  storage:
+    provider: ${EDUROOM_STORAGE_PROVIDER:${STORAGE_PROVIDER:local}}
+    local-dir: ${EDUROOM_STORAGE_LOCAL_DIR:./data/uploads}
+    s3-endpoint: ${EDUROOM_STORAGE_S3_ENDPOINT:${S3_ENDPOINT:}}
+    s3-region: ${EDUROOM_STORAGE_S3_REGION:${S3_REGION:ap-southeast-1}}
+    s3-bucket: ${EDUROOM_STORAGE_S3_BUCKET:${S3_BUCKET:}}
+    s3-access-key: ${EDUROOM_STORAGE_S3_ACCESS_KEY:${S3_ACCESS_KEY:}}
+    s3-secret-key: ${EDUROOM_STORAGE_S3_SECRET_KEY:${S3_SECRET_KEY:}}
+  mail:
+    enabled: ${EDUROOM_MAIL_ENABLED:false}
+    from: ${EDUROOM_MAIL_FROM:${MAIL_FROM:no-reply@eduroom.vn}}
+    frontend-base-url: ${EDUROOM_FRONTEND_BASE_URL:http://localhost:5173}
+  rtc:
+    stun-url: ${EDUROOM_RTC_STUN_URL:${STUN_URL:stun:stun.l.google.com:19302}}
+    turn-url: ${EDUROOM_RTC_TURN_URL:${TURN_URL:}}
+    turn-username: ${EDUROOM_RTC_TURN_USERNAME:${TURN_USERNAME:}}
+    turn-credential: ${EDUROOM_RTC_TURN_CREDENTIAL:${TURN_CREDENTIAL:}}
+    sfu-provider: ${EDUROOM_RTC_SFU_PROVIDER:${SFU_PROVIDER:p2p}}
+    livekit-url: ${EDUROOM_RTC_LIVEKIT_URL:${LIVEKIT_URL:}}
+    livekit-api-key: ${EDUROOM_RTC_LIVEKIT_API_KEY:${LIVEKIT_API_KEY:}}
+    livekit-api-secret: ${EDUROOM_RTC_LIVEKIT_API_SECRET:${LIVEKIT_API_SECRET:}}
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+  legal:
+    min-child-assent-age: ${EDUROOM_LEGAL_MIN_CHILD_ASSENT_AGE:7}
+    minor-guardian-age: ${EDUROOM_LEGAL_MINOR_GUARDIAN_AGE:16}
+  rate-limit:
+    auth-requests-per-minute: ${EDUROOM_RATE_LIMIT_AUTH_PER_MIN:30}
+  agora:
+    app-id: ${EDUROOM_AGORA_APP_ID:${AGORA_APP_ID:dev-agora-app-id}}
+    app-certificate: ${EDUROOM_AGORA_APP_CERTIFICATE:${AGORA_APP_CERTIFICATE:}}
+    token-ttl-seconds: ${EDUROOM_AGORA_TOKEN_TTL_SECONDS:3600}
+    customer-id: ${EDUROOM_AGORA_CUSTOMER_ID:${AGORA_CUSTOMER_ID:}}
+    customer-secret: ${EDUROOM_AGORA_CUSTOMER_SECRET:${AGORA_CUSTOMER_SECRET:}}
+    recording-base-url: ${EDUROOM_AGORA_RECORDING_BASE_URL:${AGORA_RECORDING_BASE_URL:https://api.agora.io/v1/apps}}
+    storage-vendor: ${EDUROOM_AGORA_STORAGE_VENDOR:${AGORA_STORAGE_VENDOR:1}}
+    storage-region: ${EDUROOM_AGORA_STORAGE_REGION:${AGORA_STORAGE_REGION:0}}
+    storage-bucket: ${EDUROOM_AGORA_STORAGE_BUCKET:${AGORA_STORAGE_BUCKET:}}
+    storage-access-key: ${EDUROOM_AGORA_STORAGE_ACCESS_KEY:${AGORA_STORAGE_ACCESS_KEY:}}
+    storage-secret-key: ${EDUROOM_AGORA_STORAGE_SECRET_KEY:${AGORA_STORAGE_SECRET_KEY:}}
 
 springdoc:
   swagger-ui:

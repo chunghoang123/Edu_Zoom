@@ -10,14 +10,19 @@ import com.eduroom.backend.repository.AssignmentRepository;
 import com.eduroom.backend.repository.ClassEnrollmentRepository;
 import com.eduroom.backend.repository.SubmissionRepository;
 import com.eduroom.backend.security.AppUserPrincipal;
+import com.eduroom.backend.storage.StorageKeyUtils;
+import com.eduroom.backend.storage.StorageService;
+import com.eduroom.backend.storage.StoredFile;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Bài tập, bài nộp và chấm điểm.
@@ -35,19 +40,22 @@ public class AssignmentService {
     private final ClassService classService;
     private final AuditService auditService;
     private final NotificationService notificationService;
+    private final StorageService storageService;
 
     public AssignmentService(AssignmentRepository assignmentRepository,
                               SubmissionRepository submissionRepository,
                               ClassEnrollmentRepository enrollmentRepository,
                               ClassService classService,
                               AuditService auditService,
-                              NotificationService notificationService) {
+                              NotificationService notificationService,
+                              StorageService storageService) {
         this.assignmentRepository = assignmentRepository;
         this.submissionRepository = submissionRepository;
         this.enrollmentRepository = enrollmentRepository;
         this.classService = classService;
         this.auditService = auditService;
         this.notificationService = notificationService;
+        this.storageService = storageService;
     }
 
     public record AssignmentDto(String id, String title, String className, String due,
@@ -58,7 +66,12 @@ public class AssignmentService {
 
     public record SubmissionDto(Long id, Long assignmentId, Long studentId, String studentName,
                                 String content, Double score, String feedback, String submittedAt,
-                                boolean graded, boolean late, boolean published) {
+                                boolean graded, boolean late, boolean published,
+                                String fileKey, String fileName, Long fileSizeBytes,
+                                String contentType, String downloadUrl) {
+    }
+
+    public record SubmissionDownload(Resource resource, String fileName, String contentType) {
     }
 
     public record CreateAssignmentCommand(Long classId, String title, String type,
@@ -151,6 +164,67 @@ public class AssignmentService {
         return toSubmissionDto(submission, false);
     }
 
+    public SubmissionDto submitFile(long assignmentId, AppUserPrincipal me, MultipartFile file, String content) {
+        if (file == null || file.isEmpty()) {
+            throw ApiException.badRequest("EMPTY_FILE", "Tệp bài nộp không được để trống");
+        }
+        Assignment assignment = loadActive(assignmentId);
+        if (assignment.getStatus() == Assignment.AssignmentStatus.CLOSED) {
+            throw new ApiException(HttpStatus.CONFLICT, "ASSIGNMENT_CLOSED", "Bài tập đã đóng");
+        }
+        long classId = assignment.getSchoolClass().getId();
+        if (!enrollmentRepository.existsBySchoolClassIdAndStudentId(classId, me.userId())) {
+            throw ApiException.forbidden("Bạn không thuộc lớp của bài tập này");
+        }
+        User student = classService.loadUser(me.userId());
+        Submission submission = submissionRepository.findByAssignmentIdAndStudentId(assignmentId, me.userId())
+                .orElseGet(() -> {
+                    Submission created = new Submission();
+                    created.setAssignment(assignment);
+                    created.setStudent(student);
+                    return created;
+                });
+        if (submission.getScore() != null) {
+            throw ApiException.conflict("ALREADY_GRADED", "Bài làm đã được chấm, không thể nộp lại");
+        }
+        StoredFile stored = storageService.store(file, "submissions");
+        String text = content == null || content.isBlank()
+                ? "Tệp đính kèm: " + stored.fileName()
+                : content.trim();
+        submission.setContent(text);
+        submission.setFileKey(stored.storageKey());
+        submission.setFileName(stored.fileName());
+        submission.setFileSizeBytes(stored.sizeBytes());
+        submission.setContentType(stored.contentType());
+        submission.setLate(LocalDateTime.now().isAfter(assignment.getDueAt()));
+        submissionRepository.save(submission);
+        auditService.record(student, orgIdOf(assignment.getSchoolClass()),
+                submission.isLate() ? "ASSIGNMENT_SUBMITTED_LATE" : "ASSIGNMENT_SUBMITTED",
+                "Assignment", assignmentId, stored.fileName());
+        return toSubmissionDto(submission, false);
+    }
+
+    @Transactional(readOnly = true)
+    public SubmissionDownload loadSubmissionFile(long submissionId, AppUserPrincipal me) {
+        Submission submission = submissionRepository.findById(submissionId)
+                .filter(s -> !s.isDeleted())
+                .orElseThrow(() -> ApiException.notFound("Bài nộp", submissionId));
+        if (!me.isAdmin() && !submission.getStudent().getId().equals(me.userId())) {
+            classService.requireClassStaff(submission.getAssignment().getSchoolClass(), me);
+        }
+        if (submission.getFileKey() == null || submission.getFileKey().isBlank()) {
+            throw ApiException.badRequest("NO_BINARY_FILE", "Bài nộp này không có tệp đính kèm");
+        }
+        Resource resource = storageService.loadAsResource(submission.getFileKey());
+        String fileName = submission.getFileName() != null && !submission.getFileName().isBlank()
+                ? submission.getFileName()
+                : StorageKeyUtils.extractFileNameFromKey(submission.getFileKey());
+        String contentType = submission.getContentType() != null && !submission.getContentType().isBlank()
+                ? submission.getContentType()
+                : StorageKeyUtils.resolveContentType(null, fileName);
+        return new SubmissionDownload(resource, fileName, contentType);
+    }
+
     public SubmissionDto grade(long submissionId, AppUserPrincipal me, double score, String feedback) {
         Submission submission = submissionRepository.findById(submissionId)
                 .filter(s -> !s.isDeleted())
@@ -240,6 +314,9 @@ public class AssignmentService {
     private SubmissionDto toSubmissionDto(Submission submission, boolean hideResult) {
         Double score = hideResult ? null : submission.getScore();
         String feedback = hideResult ? null : submission.getFeedback();
+        String downloadUrl = submission.getFileKey() == null || submission.getFileKey().isBlank()
+                ? null
+                : "/api/assignments/submissions/" + submission.getId() + "/download";
         return new SubmissionDto(
                 submission.getId(),
                 submission.getAssignment().getId(),
@@ -251,7 +328,12 @@ public class AssignmentService {
                 submission.getCreatedAt() == null ? null : submission.getCreatedAt().toString(),
                 !hideResult && submission.getScore() != null,
                 submission.isLate(),
-                submission.getAssignment().isGradesPublished());
+                submission.getAssignment().isGradesPublished(),
+                submission.getFileKey(),
+                submission.getFileName(),
+                submission.getFileSizeBytes(),
+                submission.getContentType(),
+                downloadUrl);
     }
 
     private Assignment loadActive(long assignmentId) {

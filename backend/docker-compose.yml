@@ -5,6 +5,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: eduroom
       POSTGRES_USER: eduroom
@@ -21,14 +22,16 @@ services:
 
   backend:
     build: .
+    restart: unless-stopped
     environment:
       SPRING_PROFILES_ACTIVE: prod
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/eduroom
       SPRING_DATASOURCE_USERNAME: eduroom
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-eduroom}
-      # Bắt buộc đổi khi triển khai thật; seed chỉ chạy khi chưa có người dùng nào.
+      # Bắt buộc đặt EDUROOM_JWT_SECRET riêng khi triển khai thật (backend từ chối khởi động nếu thiếu).
       EDUROOM_JWT_SECRET: ${EDUROOM_JWT_SECRET:-eduroom-dev-secret-change-me-in-production-please}
-      SEED_ENABLED: "true"
+      # Mặc định tắt seed trên prod; chỉ bật =true khi cần dữ liệu mẫu lần đầu.
+      SEED_ENABLED: "${SEED_ENABLED:-false}"
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     depends_on:

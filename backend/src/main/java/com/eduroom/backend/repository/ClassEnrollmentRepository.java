@@ -1,6 +1,7 @@
 package com.eduroom.backend.repository;
 
 import com.eduroom.backend.domain.ClassEnrollment;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -10,6 +11,11 @@ public interface ClassEnrollmentRepository extends JpaRepository<ClassEnrollment
     long countBySchoolClassId(Long classId);
 
     List<ClassEnrollment> findBySchoolClassIdOrderByIdAsc(Long classId);
+
+    List<ClassEnrollment> findByStudentIdAndSchoolClassDeletedAtIsNullOrderByIdAsc(Long studentId);
+
+    List<ClassEnrollment> findByStudentIdAndSchoolClassOrganizationIdInAndSchoolClassDeletedAtIsNullOrderByIdAsc(
+            Long studentId, Collection<Long> organizationIds);
 
     boolean existsBySchoolClassIdAndStudentId(Long classId, Long studentId);
 

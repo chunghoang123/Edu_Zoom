@@ -11,6 +11,8 @@ public interface SubmissionRepository extends JpaRepository<Submission, Long> {
 
     long countByAssignmentIdAndScoreIsNull(Long assignmentId);
 
+    long countByAssignmentIdAndLateTrue(Long assignmentId);
+
     List<Submission> findByAssignmentIdOrderByCreatedAtAsc(Long assignmentId);
 
     Optional<Submission> findByAssignmentIdAndStudentId(Long assignmentId, Long studentId);

@@ -35,7 +35,31 @@ public class Submission extends BaseEntity {
     @Column(name = "graded_at")
     private LocalDateTime gradedAt;
 
+    /** Nộp sau hạn: hệ thống tự đánh dấu thay vì từ chối (FR-LMS-03). */
+    @Column(nullable = false)
+    private boolean late = false;
+
+    @Column(name = "file_key", length = 500)
+    private String fileKey;
+
+    @Column(name = "file_name", length = 255)
+    private String fileName;
+
+    @Column(name = "file_size_bytes")
+    private Long fileSizeBytes;
+
+    @Column(name = "content_type", length = 150)
+    private String contentType;
+
     public Submission() {
+    }
+
+    public boolean isLate() {
+        return late;
+    }
+
+    public void setLate(boolean late) {
+        this.late = late;
     }
 
     public Assignment getAssignment() {
@@ -84,5 +108,37 @@ public class Submission extends BaseEntity {
 
     public void setGradedAt(LocalDateTime gradedAt) {
         this.gradedAt = gradedAt;
+    }
+
+    public String getFileKey() {
+        return fileKey;
+    }
+
+    public void setFileKey(String fileKey) {
+        this.fileKey = fileKey;
+    }
+
+    public String getFileName() {
+        return fileName;
+    }
+
+    public void setFileName(String fileName) {
+        this.fileName = fileName;
+    }
+
+    public Long getFileSizeBytes() {
+        return fileSizeBytes;
+    }
+
+    public void setFileSizeBytes(Long fileSizeBytes) {
+        this.fileSizeBytes = fileSizeBytes;
+    }
+
+    public String getContentType() {
+        return contentType;
+    }
+
+    public void setContentType(String contentType) {
+        this.contentType = contentType;
     }
 }

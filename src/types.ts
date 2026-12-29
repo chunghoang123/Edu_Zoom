@@ -480,6 +480,14 @@ export interface ConsentItem {
   policyVersion?: string | null
 }
 
+export interface AgoraTokenDto {
+  channelName: string
+  token: string
+  appId: string
+  expireAt: number
+}
+
+
 export interface SubmitConsentInput {
   sessionId?: number | null
   purpose?: string

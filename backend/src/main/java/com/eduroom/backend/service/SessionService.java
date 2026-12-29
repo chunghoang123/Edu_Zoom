@@ -9,15 +9,23 @@ import com.eduroom.backend.domain.Consent;
 import com.eduroom.backend.domain.Organization;
 import com.eduroom.backend.domain.SchoolClass;
 import com.eduroom.backend.domain.User;
+import com.eduroom.backend.realtime.ClassroomRealtimeHub;
+import com.eduroom.backend.realtime.WhiteboardState;
+import com.eduroom.backend.realtime.WhiteboardStateRepository;
 import com.eduroom.backend.repository.AttendanceRepository;
 import com.eduroom.backend.repository.ChatMessageRepository;
 import com.eduroom.backend.repository.ClassEnrollmentRepository;
 import com.eduroom.backend.repository.ClassSessionRepository;
 import com.eduroom.backend.repository.ConsentRepository;
 import com.eduroom.backend.security.AppUserPrincipal;
+import com.eduroom.backend.storage.StorageService;
+import com.eduroom.backend.storage.StoredFile;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +35,10 @@ import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Buổi học theo lịch tuần, vòng đời buổi học (SCHEDULED → LIVE → ENDED, có thể CANCELLED),
@@ -49,6 +61,11 @@ public class SessionService {
     private final PollService pollService;
     private final AuditService auditService;
     private final NotificationService notificationService;
+    private final AgoraService agoraService;
+    private final ClassroomRealtimeHub realtimeHub;
+    private final WhiteboardStateRepository whiteboardStateRepository;
+    private final StorageService storageService;
+    private final ObjectMapper objectMapper;
 
     public SessionService(ClassSessionRepository sessionRepository,
                           AttendanceRepository attendanceRepository,
@@ -59,7 +76,12 @@ public class SessionService {
                           OrganizationService organizationService,
                           PollService pollService,
                           AuditService auditService,
-                          NotificationService notificationService) {
+                          NotificationService notificationService,
+                          AgoraService agoraService,
+                          ClassroomRealtimeHub realtimeHub,
+                          WhiteboardStateRepository whiteboardStateRepository,
+                          StorageService storageService,
+                          ObjectMapper objectMapper) {
         this.sessionRepository = sessionRepository;
         this.attendanceRepository = attendanceRepository;
         this.enrollmentRepository = enrollmentRepository;
@@ -70,6 +92,11 @@ public class SessionService {
         this.pollService = pollService;
         this.auditService = auditService;
         this.notificationService = notificationService;
+        this.agoraService = agoraService;
+        this.realtimeHub = realtimeHub;
+        this.whiteboardStateRepository = whiteboardStateRepository;
+        this.storageService = storageService;
+        this.objectMapper = objectMapper;
     }
 
     /** Định dạng khớp ScheduleItem của giao diện (ngày Thứ 2 = 0). */
@@ -78,7 +105,17 @@ public class SessionService {
     }
 
     public record SessionDto(Long id, Long classId, String title, String startsAt, String endsAt,
-                             String room, String status, boolean recording) {
+                             String room, String status, boolean recording, String agoraChannelName,
+                             String recordingId, String recordingStatus) {
+    }
+
+    public record WhiteboardStateDto(Long id, Long sessionId, String pagesJson, int currentPage,
+                                     boolean allowStudentDraw, List<Long> allowedStudentIds,
+                                     String snapshotKey, String snapshotUrl, String updatedAt) {
+    }
+
+    public record SaveWhiteboardCommand(String pagesJson, Integer currentPage,
+                                        Boolean allowStudentDraw, List<Long> allowedStudentIds) {
     }
 
     public record ParticipantDto(String id, String name, String role, boolean mic, boolean hand,
@@ -156,14 +193,16 @@ public class SessionService {
         }
         if (recordingRequested) {
             requireRecordingConsents(session);
-            session.setRecording(true);
+            startCloudRecordingForSession(session, me);
         }
         session.setStatus(ClassSession.SessionStatus.LIVE);
         session.setStartedAt(LocalDateTime.now());
         sessionRepository.save(session);
         auditService.record(me.userId(), orgIdOf(session.getSchoolClass()), "SESSION_STARTED", "Session", session.getId(),
                 session.isRecording() ? "recording=on" : "recording=off");
-        return toDto(session);
+        SessionDto dto = toDto(session);
+        realtimeHub.broadcastToSession(session.getId(), "session-updated", dto);
+        return dto;
     }
 
     public SessionDto end(long sessionId, AppUserPrincipal me) {
@@ -174,7 +213,9 @@ public class SessionService {
         }
         closeSession(session, LocalDateTime.now());
         auditService.record(me.userId(), orgIdOf(session.getSchoolClass()), "SESSION_ENDED", "Session", session.getId(), session.getTitle());
-        return toDto(session);
+        SessionDto dto = toDto(session);
+        realtimeHub.broadcastToSession(session.getId(), "session-updated", dto);
+        return dto;
     }
 
     /** Hủy buổi học đã lên lịch (BR-02: buổi CANCELLED không chặn lịch mới). */
@@ -229,7 +270,9 @@ public class SessionService {
             attendance.setCameraOn(true);
         }
         attendanceRepository.save(attendance);
-        return toAttendanceDto(attendance);
+        AttendanceDto dto = toAttendanceDto(attendance);
+        realtimeHub.broadcastToSession(sessionId, "attendance-updated", dto);
+        return dto;
     }
 
     public AttendanceDto leave(long sessionId, AppUserPrincipal me) {
@@ -237,7 +280,9 @@ public class SessionService {
         Attendance attendance = attendanceRepository.findBySessionIdAndUserId(sessionId, me.userId())
                 .orElseThrow(() -> ApiException.notFound("Bản ghi điểm danh của bạn trong buổi học", sessionId));
         closeAttendance(attendance, LocalDateTime.now());
-        return toAttendanceDto(attendance);
+        AttendanceDto dto = toAttendanceDto(attendance);
+        realtimeHub.broadcastToSession(sessionId, "attendance-updated", dto);
+        return dto;
     }
 
     public AttendanceDto updateMyAttendance(long sessionId, AppUserPrincipal me,
@@ -249,7 +294,9 @@ public class SessionService {
         if (camera != null) attendance.setCameraOn(camera);
         if (hand != null) attendance.setHandRaised(hand);
         attendanceRepository.save(attendance);
-        return toAttendanceDto(attendance);
+        AttendanceDto dto = toAttendanceDto(attendance);
+        realtimeHub.broadcastToSession(sessionId, "attendance-updated", dto);
+        return dto;
     }
 
     /** Giáo viên/trợ giảng đánh dấu thủ công có phép/vắng cho một học sinh. */
@@ -320,7 +367,9 @@ public class SessionService {
         message.setSender(classService.loadUser(me.userId()));
         message.setBody(body.trim());
         chatMessageRepository.save(message);
-        return toMessageDto(message, me);
+        SessionMessageDto dto = toMessageDto(message, me);
+        realtimeHub.broadcastToSession(sessionId, "chat-message", dto);
+        return dto;
     }
 
     @Transactional(readOnly = true)
@@ -332,6 +381,12 @@ public class SessionService {
                 participants(sessionId, me),
                 messages(sessionId, me),
                 pollService.latestForSession(sessionId, me));
+    }
+
+    @Transactional(readOnly = true)
+    public boolean canAccessSession(long sessionId, AppUserPrincipal me) {
+        ClassSession session = loadSession(sessionId);
+        return canAccess(session, me);
     }
 
     public boolean canAccess(ClassSession session, AppUserPrincipal me) {
@@ -389,10 +444,11 @@ public class SessionService {
             throw ApiException.badRequest("RECORDING_DISABLED_BY_ORG",
                     "Tổ chức đã tắt tính năng ghi hình (FR-ORG-11)");
         }
+        Long organizationId = organization == null ? null : organization.getId();
         List<Long> missingStudentIds = enrollmentRepository
                 .findBySchoolClassIdOrderByIdAsc(session.getSchoolClass().getId()).stream()
                 .map(e -> e.getStudent().getId())
-                .filter(studentId -> !hasValidRecordingConsent(studentId, session.getId()))
+                .filter(studentId -> !hasValidRecordingConsent(studentId, session.getId(), organizationId))
                 .toList();
         if (!missingStudentIds.isEmpty()) {
             throw ApiException.badRequest("CONSENT_REQUIRED",
@@ -402,20 +458,203 @@ public class SessionService {
 
     /**
      * Ưu tiên theo buổi: bản ghi theo đúng buổi học (kể cả WITHDRAWN) quyết định kết quả;
-     * chưa có bản theo buổi thì consent toàn cục VALID cũng tính là đạt (BR-10).
+     * chưa có bản theo buổi thì consent toàn cục VALID phải thuộc ĐÚNG tổ chức của buổi học
+     * mới tính là đạt (BR-10, cô lập đa tổ chức). Bản ghi cũ chưa có tổ chức (org=null,
+     * từ trước khi có cột org_id) vẫn được chấp nhận để tương thích dữ liệu cũ.
      */
-    private boolean hasValidRecordingConsent(long studentId, long sessionId) {
+    private boolean hasValidRecordingConsent(long studentId, long sessionId, Long organizationId) {
         Optional<Consent> perSession = consentRepository
                 .findFirstByUserIdAndSessionIdAndPurposeOrderByDecidedAtDesc(studentId, sessionId, "RECORDING");
         if (perSession.isPresent()) {
             return perSession.get().isGranted();
         }
-        return consentRepository.existsByUserIdAndPurposeAndGrantedTrueAndSessionIsNull(studentId, "RECORDING");
+        if (organizationId == null) {
+            return consentRepository.existsByUserIdAndPurposeAndGrantedTrueAndSessionIsNull(studentId, "RECORDING");
+        }
+        return consentRepository.existsByUserIdAndOrganizationIdAndPurposeAndGrantedTrueAndSessionIsNull(
+                        studentId, organizationId, "RECORDING")
+                || consentRepository.existsByUserIdAndPurposeAndGrantedTrueAndSessionIsNullAndOrganizationIsNull(
+                        studentId, "RECORDING");
+    }
+
+    /**
+     * Lấy hoặc tạo Agora token cho buổi học. Tự tạo channel_name nếu chưa có.
+     * Chỉ thành viên buổi học mới được lấy token.
+     */
+    public AgoraService.AgoraTokenDto getOrCreateAgoraToken(long sessionId, AppUserPrincipal me) {
+        ClassSession session = loadSession(sessionId);
+        requireAccess(session, me);
+        if (session.getStatus() == ClassSession.SessionStatus.ENDED
+                || session.getStatus() == ClassSession.SessionStatus.CANCELLED) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_STATE",
+                    "Buổi học đã kết thúc hoặc bị hủy");
+        }
+
+        String channelName = session.getAgoraChannelName();
+        if (channelName == null || channelName.isBlank()) {
+            channelName = "eduroom-session-" + sessionId;
+            session.setAgoraChannelName(channelName);
+            sessionRepository.save(session);
+        }
+
+        return agoraService.createToken(sessionId, channelName, me);
+    }
+
+    /**
+     * Bắt đầu ghi hình cho buổi học. Chỉ giáo viên lớp và chỉ khi đã có Consent hợp lệ.
+     */
+    public void startRecording(long sessionId, AppUserPrincipal me) {
+        ClassSession session = loadSession(sessionId);
+        classService.requireClassOwner(session.getSchoolClass(), me);
+        if (session.getStatus() != ClassSession.SessionStatus.LIVE) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_STATE", "Buổi học chưa bắt đầu");
+        }
+        requireRecordingConsents(session);
+
+        startCloudRecordingForSession(session, me);
+        sessionRepository.save(session);
+        auditService.record(me.userId(), orgIdOf(session.getSchoolClass()), "SESSION_RECORDING_START", "Session", session.getId(),
+                "Ghi hình bắt đầu: " + session.getTitle() + " (recordingId=" + session.getRecordingId() + ")");
+        realtimeHub.broadcastToSession(session.getId(), "session-updated", toDto(session));
+    }
+
+    /**
+     * Dừng ghi hình cho buổi học. Chỉ giáo viên lớp.
+     */
+    public void stopRecording(long sessionId, AppUserPrincipal me) {
+        ClassSession session = loadSession(sessionId);
+        classService.requireClassOwner(session.getSchoolClass(), me);
+        if (session.getStatus() != ClassSession.SessionStatus.LIVE) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_STATE", "Buổi học chưa bắt đầu");
+        }
+        stopCloudRecordingForSession(session);
+        sessionRepository.save(session);
+        auditService.record(me.userId(), orgIdOf(session.getSchoolClass()), "SESSION_RECORDING_STOP", "Session", session.getId(),
+                "Ghi hình kết thúc: " + session.getTitle() + " (recordingId=" + session.getRecordingId() + ")");
+        realtimeHub.broadcastToSession(session.getId(), "session-updated", toDto(session));
+    }
+
+    @Transactional(readOnly = true)
+    public WhiteboardStateDto getWhiteboard(long sessionId, AppUserPrincipal me) {
+        ClassSession session = loadSession(sessionId);
+        requireAccess(session, me);
+        return whiteboardStateRepository.findBySessionIdAndDeletedAtIsNull(sessionId)
+                .map(this::toWhiteboardDto)
+                .orElseGet(() -> new WhiteboardStateDto(
+                        null,
+                        sessionId,
+                        "[]",
+                        0,
+                        false,
+                        List.of(),
+                        null,
+                        null,
+                        null));
+    }
+
+    public WhiteboardStateDto saveWhiteboard(long sessionId, AppUserPrincipal me, SaveWhiteboardCommand command) {
+        ClassSession session = loadSession(sessionId);
+        requireAccess(session, me);
+        WhiteboardState state = whiteboardStateRepository.findBySessionIdAndDeletedAtIsNull(sessionId)
+                .orElseGet(() -> {
+                    WhiteboardState created = new WhiteboardState();
+                    created.setSession(session);
+                    return created;
+                });
+
+        boolean isStaff = isClassStaff(session.getSchoolClass(), me);
+        List<Long> currentAllowed = parseAllowedIds(state.getAllowedStudentIdsJson());
+        if (!isStaff && !state.isAllowStudentDraw() && !currentAllowed.contains(me.userId())) {
+            throw ApiException.forbidden("Bạn không có quyền chỉnh sửa bảng trắng trong buổi học này");
+        }
+
+        if (command != null) {
+            if (command.pagesJson() != null) {
+                state.setPagesJson(command.pagesJson());
+            }
+            if (command.currentPage() != null && command.currentPage() >= 0) {
+                state.setCurrentPage(command.currentPage());
+            }
+            if (isStaff) {
+                if (command.allowStudentDraw() != null) {
+                    state.setAllowStudentDraw(command.allowStudentDraw());
+                }
+                if (command.allowedStudentIds() != null) {
+                    state.setAllowedStudentIdsJson(serializeAllowedIds(command.allowedStudentIds()));
+                }
+            }
+        }
+        whiteboardStateRepository.save(state);
+        WhiteboardStateDto dto = toWhiteboardDto(state);
+        realtimeHub.broadcastToSession(sessionId, "whiteboard-updated", dto);
+        return dto;
+    }
+
+    public WhiteboardStateDto saveWhiteboardSnapshot(long sessionId, AppUserPrincipal me, MultipartFile file) {
+        ClassSession session = loadSession(sessionId);
+        requireAccess(session, me);
+        WhiteboardState state = whiteboardStateRepository.findBySessionIdAndDeletedAtIsNull(sessionId)
+                .orElseGet(() -> {
+                    WhiteboardState created = new WhiteboardState();
+                    created.setSession(session);
+                    return created;
+                });
+
+        boolean isStaff = isClassStaff(session.getSchoolClass(), me);
+        List<Long> currentAllowed = parseAllowedIds(state.getAllowedStudentIdsJson());
+        if (!isStaff && !state.isAllowStudentDraw() && !currentAllowed.contains(me.userId())) {
+            throw ApiException.forbidden("Bạn không có quyền lưu ảnh bảng trắng trong buổi học này");
+        }
+
+        StoredFile stored = storageService.store(file, "whiteboard/session-" + sessionId);
+        state.setSnapshotKey(stored.storageKey());
+        whiteboardStateRepository.save(state);
+        WhiteboardStateDto dto = toWhiteboardDto(state);
+        realtimeHub.broadcastToSession(sessionId, "whiteboard-updated", dto);
+        return dto;
+    }
+
+    private void startCloudRecordingForSession(ClassSession session, AppUserPrincipal me) {
+        String channelName = session.getAgoraChannelName();
+        if (channelName == null || channelName.isBlank()) {
+            channelName = "eduroom-session-" + session.getId();
+            session.setAgoraChannelName(channelName);
+        }
+        AgoraService.CloudRecordingStartResult result = agoraService.startCloudRecording(session.getId(), channelName);
+        session.setRecording(true);
+        session.setRecordingResourceId(result.resourceId());
+        session.setRecordingId(result.recordingId());
+        session.setRecordingStatus(result.status());
+    }
+
+    private void stopCloudRecordingForSession(ClassSession session) {
+        if (session.getRecordingId() != null && !session.getRecordingId().isBlank()) {
+            String channelName = session.getAgoraChannelName();
+            if (channelName == null || channelName.isBlank()) {
+                channelName = "eduroom-session-" + session.getId();
+            }
+            AgoraService.CloudRecordingStopResult result = agoraService.stopCloudRecording(
+                    channelName, session.getRecordingResourceId(), session.getRecordingId());
+            session.setRecordingStatus(result.status());
+        } else {
+            session.setRecordingStatus("STOPPED");
+        }
+        session.setRecording(false);
     }
 
     private void closeSession(ClassSession session, LocalDateTime now) {
         session.setStatus(ClassSession.SessionStatus.ENDED);
         session.setEndedAt(now);
+        if (session.isRecording()) {
+            try {
+                stopCloudRecordingForSession(session);
+            } catch (RuntimeException ignored) {
+                session.setRecording(false);
+                session.setRecordingStatus("STOPPED");
+            }
+        } else {
+            session.setRecording(false);
+        }
         sessionRepository.save(session);
         attendanceRepository.findBySessionIdOrderByJoinedAtAsc(session.getId()).forEach(attendance ->
                 closeAttendance(attendance, now));
@@ -467,7 +706,58 @@ public class SessionService {
                 session.getEndsAt() == null ? null : session.getEndsAt().toString(),
                 session.getRoom(),
                 session.getStatus().name().toLowerCase(Locale.ROOT),
-                session.isRecording());
+                session.isRecording(),
+                session.getAgoraChannelName(),
+                session.getRecordingId(),
+                session.getRecordingStatus());
+    }
+
+    private WhiteboardStateDto toWhiteboardDto(WhiteboardState state) {
+        String snapshotKey = state.getSnapshotKey();
+        String snapshotUrl = (snapshotKey == null || snapshotKey.isBlank())
+                ? null
+                : "/api/files/download?key=" + URLEncoder.encode(snapshotKey, StandardCharsets.UTF_8);
+        return new WhiteboardStateDto(
+                state.getId(),
+                state.getSession().getId(),
+                state.getPagesJson() == null ? "[]" : state.getPagesJson(),
+                state.getCurrentPage(),
+                state.isAllowStudentDraw(),
+                parseAllowedIds(state.getAllowedStudentIdsJson()),
+                snapshotKey,
+                snapshotUrl,
+                state.getUpdatedAt() == null ? null : state.getUpdatedAt().toString());
+    }
+
+    private boolean isClassStaff(SchoolClass schoolClass, AppUserPrincipal me) {
+        if (me.isAdmin() || schoolClass.getTeacher().getId().equals(me.userId())) {
+            return true;
+        }
+        return schoolClass.getOrganization() != null
+                && organizationService.isOrgStaff(schoolClass.getOrganization().getId(), me);
+    }
+
+    private List<Long> parseAllowedIds(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<Long> parsed = objectMapper.readValue(json, new TypeReference<List<Long>>() {});
+            return parsed == null ? List.of() : parsed;
+        } catch (JacksonException e) {
+            return List.of();
+        }
+    }
+
+    private String serializeAllowedIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return "[]";
+        }
+        try {
+            return objectMapper.writeValueAsString(new ArrayList<>(ids.stream().distinct().toList()));
+        } catch (JacksonException e) {
+            return "[]";
+        }
     }
 
     private AttendanceDto toAttendanceDto(Attendance attendance) {

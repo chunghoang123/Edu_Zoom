@@ -10,7 +10,7 @@ import {
 import type { AuthSession } from '../types'
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset'
-type RegisterRole = 'TEACHER' | 'STUDENT' | 'PARENT'
+type RegisterRole = 'STUDENT' | 'TEACHER' | 'SCHOOL'
 
 /** Mốc tối đa cho ô ngày sinh (hôm nay theo ISO), tính một lần khi tải module. */
 const TODAY_ISO = new Date().toISOString().slice(0, 10)
@@ -24,7 +24,7 @@ const modeCopy: Record<Mode, { eyebrow: string; title: string; description: stri
   register: {
     eyebrow: 'Bắt đầu miễn phí',
     title: 'Tạo tài khoản',
-    description: 'Hỗ trợ Giáo viên, Học sinh và Phụ huynh trong cùng hệ sinh thái số.',
+    description: 'Dành cho Học sinh, Giáo viên và Trường học / Tổ chức giáo dục.',
   },
   forgot: {
     eyebrow: 'Khôi phục tài khoản',
@@ -48,8 +48,15 @@ function messageOf(error: unknown): string {
   return 'Đã có lỗi xảy ra, vui lòng thử lại.'
 }
 
-export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthSession) => void }) {
-  const [mode, setMode] = useState<Mode>('login')
+export function AuthPage({
+  onAuthenticated,
+}: {
+  onAuthenticated: (session: AuthSession, openAdmin?: boolean) => void
+}) {
+  // Mở từ liên kết đặt lại mật khẩu trong email (?resetToken=...) -> vào thẳng bước đặt mật khẩu.
+  const [mode, setMode] = useState<Mode>(() =>
+    new URLSearchParams(window.location.search).has('resetToken') ? 'reset' : 'login',
+  )
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -58,7 +65,9 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
   const [organizationName, setOrganizationName] = useState('')
   const [dateOfBirth, setDateOfBirth] = useState('')
   const [policyAccepted, setPolicyAccepted] = useState(false)
-  const [resetToken, setResetToken] = useState('')
+  const [resetToken, setResetToken] = useState(
+    () => new URLSearchParams(window.location.search).get('resetToken') ?? '',
+  )
   const [rememberMe, setRememberMe] = useState(true)
   const [devToken, setDevToken] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -98,15 +107,23 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
         return
       }
       if (mode === 'register') {
+        if (role === 'SCHOOL' && !organizationName.trim()) {
+          setError('Vui lòng nhập tên trường học hoặc tổ chức giáo dục.')
+          setLoading(false)
+          return
+        }
         const session = await register({
           email: email.trim(),
           password,
           fullName: fullName.trim(),
           role,
-          organizationName: role === 'TEACHER' ? organizationName.trim() || undefined : undefined,
+          organizationName:
+            role === 'TEACHER' || role === 'SCHOOL'
+              ? organizationName.trim() || undefined
+              : undefined,
           dateOfBirth: dateOfBirth || undefined,
         })
-        onAuthenticated(session)
+        onAuthenticated(session, role === 'SCHOOL')
         return
       }
       if (mode === 'forgot') {
@@ -154,8 +171,8 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
           <span className="eyebrow auth-eyebrow">Lớp học số, gọn trong một nơi</span>
           <h1>Dạy tốt hơn, kết nối sâu hơn.</h1>
           <p>
-            Lịch dạy, phòng học trực tuyến, thi đánh giá, bài tập và đồng hành phụ huynh được
-            đồng bộ trong cùng một không gian an toàn, minh bạch.
+            Lịch dạy, phòng học trực tuyến, bảng trắng, bài tập, kiểm tra và quản trị nhà trường
+            được đồng bộ trong cùng một không gian an toàn, minh bạch.
           </p>
           <ul>
             <li><Icon name="check_circle" size={17}  /> Điểm danh tự động &amp; bảng trắng cộng tác thời gian thực</li>
@@ -166,8 +183,8 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
 
         <div className="auth-hero-stats">
           <article>
-            <strong>4</strong>
-            <span>cổng vai trò chuyên biệt</span>
+            <strong>3</strong>
+            <span>vai trò: Học sinh · Giáo viên · Trường học</span>
           </article>
           <article>
             <strong>BR-10</strong>
@@ -227,13 +244,6 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
                   >
                     <button
                       type="button"
-                      className={role === 'TEACHER' ? 'is-active' : ''}
-                      onClick={() => setRole('TEACHER')}
-                    >
-                      <Icon name="verified_user" size={16}  /> Giáo viên
-                    </button>
-                    <button
-                      type="button"
                       className={role === 'STUDENT' ? 'is-active' : ''}
                       onClick={() => setRole('STUDENT')}
                     >
@@ -241,10 +251,17 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
                     </button>
                     <button
                       type="button"
-                      className={role === 'PARENT' ? 'is-active' : ''}
-                      onClick={() => setRole('PARENT')}
+                      className={role === 'TEACHER' ? 'is-active' : ''}
+                      onClick={() => setRole('TEACHER')}
                     >
-                      <Icon name="handshake" size={16}  /> Phụ huynh
+                      <Icon name="school" size={16}  /> Giáo viên
+                    </button>
+                    <button
+                      type="button"
+                      className={role === 'SCHOOL' ? 'is-active' : ''}
+                      onClick={() => setRole('SCHOOL')}
+                    >
+                      <Icon name="verified_user" size={16}  /> Trường học
                     </button>
                   </div>
                 </div>
@@ -263,15 +280,19 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
                   </div>
                 </label>
 
-                {role === 'TEACHER' && (
+                {(role === 'TEACHER' || role === 'SCHOOL') && (
                   <label className="auth-field">
-                    <span>Tên tổ chức <em>(không bắt buộc)</em></span>
+                    <span>
+                      Tên trường học / tổ chức{' '}
+                      <em>{role === 'SCHOOL' ? '(bắt buộc · cấp quyền Admin Dashboard)' : '(không bắt buộc)'}</em>
+                    </span>
                     <div className="auth-input">
                       <Icon name="school" size={17}  />
                       <input
                         value={organizationName}
                         onChange={(event) => setOrganizationName(event.target.value)}
                         placeholder="Trường THPT Nguyễn Du"
+                        required={role === 'SCHOOL'}
                         maxLength={150}
                       />
                     </div>
@@ -397,7 +418,8 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
             </button>
           </form>
 
-          {mode === 'login' && (
+          {/* Tài khoản mẫu chỉ hiển thị ở bản dev (import.meta.env.PROD=false), bản production không kèm mật khẩu mẫu. */}
+          {mode === 'login' && !import.meta.env.PROD && (
             <div className="auth-demo">
               <span>Dùng nhanh tài khoản mẫu:</span>
               <div className="auth-demo-grid">
@@ -422,20 +444,11 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (session: AuthS
                 <button
                   type="button"
                   onClick={() => {
-                    setEmail('parent.minh@eduroom.vn')
-                    setPassword('Parent123!')
-                  }}
-                >
-                  Phụ huynh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setEmail('admin@eduroom.vn')
                     setPassword('Admin123!')
                   }}
                 >
-                  Quản trị viên
+                  Trường học / Admin
                 </button>
               </div>
             </div>

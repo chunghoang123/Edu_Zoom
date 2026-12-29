@@ -21,3 +21,13 @@ spring:
     console:
       enabled: true
       path: /h2-console
+
+eduroom:
+  # Dev bật seed mẫu mặc định (đăng nhập bằng tài khoản demo trong README).
+  seed:
+    enabled: ${SEED_ENABLED:true}
+  storage:
+    provider: ${EDUROOM_STORAGE_PROVIDER:${STORAGE_PROVIDER:local}}
+    local-dir: ${EDUROOM_STORAGE_LOCAL_DIR:./data/uploads}
+  mail:
+    enabled: ${EDUROOM_MAIL_ENABLED:false}

@@ -1,6 +1,11 @@
 import { useMemo, useState } from 'react'
 import { Icon } from '../components/Icon'
-import { ApiError, createMaterial, deleteMaterial } from '../api/client'
+import {
+  ApiError,
+  deleteMaterial,
+  downloadAuthenticatedBlob,
+  uploadMaterialFile,
+} from '../api/client'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import type { AuthUser, ClassItem, FileType, LibraryFile } from '../types'
 
@@ -38,6 +43,39 @@ function fileSizeBytes(file: LibraryFile): number {
   return value
 }
 
+function inferFileType(file: File): FileType {
+  const name = file.name.toLowerCase()
+  const mime = file.type.toLowerCase()
+  if (mime === 'application/pdf' || name.endsWith('.pdf')) return 'pdf'
+  if (
+    mime.includes('presentation') ||
+    name.endsWith('.ppt') ||
+    name.endsWith('.pptx') ||
+    name.endsWith('.key')
+  ) {
+    return 'slide'
+  }
+  if (
+    mime.includes('word') ||
+    mime.startsWith('text/') ||
+    name.endsWith('.doc') ||
+    name.endsWith('.docx') ||
+    name.endsWith('.txt') ||
+    name.endsWith('.md')
+  ) {
+    return 'doc'
+  }
+  if (mime.startsWith('video/') || /\.(mp4|webm|mov|avi|mkv)$/.test(name)) return 'video'
+  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/.test(name)) return 'image'
+  return 'other'
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
 function matchesFolderFilter(file: LibraryFile, folder: Folder): boolean {
   if (folder === 'Tất cả') return true
   if (folder === 'Bài giảng') return file.type === 'pdf' || file.type === 'slide'
@@ -71,7 +109,7 @@ export function LibraryPage({
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
   const [type, setType] = useState<FileType>('pdf')
-  const [sizeMb, setSizeMb] = useState('1.5')
+  const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [classId, setClassId] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -79,6 +117,7 @@ export function LibraryPage({
   // Modal chi tiết tài liệu
   const [selectedFile, setSelectedFile] = useState<LibraryFile | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [downloadingId, setDownloadingId] = useState<string | null>(null)
 
   const createDialogRef = useDialogFocus(createOpen, () => setCreateOpen(false))
   const detailDialogRef = useDialogFocus(Boolean(selectedFile), () => setSelectedFile(null))
@@ -106,39 +145,64 @@ export function LibraryPage({
   const openCreateModal = () => {
     setName('')
     setType('pdf')
-    setSizeMb('1.5')
+    setUploadFile(null)
     setClassId('')
     setCreateError(null)
     setCreateOpen(true)
   }
 
+  const handleFilePicked = (file: File | null) => {
+    setUploadFile(file)
+    if (file) {
+      if (!name.trim()) {
+        setName(file.name)
+      }
+      setType(inferFileType(file))
+      setCreateError(null)
+    }
+  }
+
   const handleCreateMaterial = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!name.trim()) {
-      setCreateError('Vui lòng nhập tên tài liệu.')
+    if (!uploadFile) {
+      setCreateError('Vui lòng chọn tệp tài liệu để tải lên.')
       return
     }
-    const parsedMb = Number(sizeMb)
-    if (!Number.isFinite(parsedMb) || parsedMb < 0) {
-      setCreateError('Dung lượng không hợp lệ.')
-      return
-    }
+    const finalName = name.trim() || uploadFile.name
     setCreating(true)
     setCreateError(null)
     try {
-      await createMaterial({
-        name: name.trim(),
+      await uploadMaterialFile(uploadFile, {
+        name: finalName,
         type,
-        sizeBytes: Math.round(parsedMb * 1024 * 1024),
         classId: classId ? Number(classId) : null,
       })
       setCreateOpen(false)
       await onReloadData()
-      onNotify('Đã thêm tài liệu mới vào kho.')
+      onNotify('Đã tải lên tài liệu mới vào kho.')
     } catch (error) {
-      setCreateError(error instanceof ApiError ? error.message : 'Không thể thêm tài liệu.')
+      setCreateError(error instanceof ApiError ? error.message : 'Không thể tải lên tài liệu.')
     } finally {
       setCreating(false)
+    }
+  }
+
+  const handleDownloadMaterial = async (file: LibraryFile) => {
+    const targetPath =
+      file.downloadUrl ||
+      (file.storageKey ? `/api/files/download?key=${encodeURIComponent(file.storageKey)}` : '')
+    if (!targetPath) {
+      onNotify('Tài liệu này chỉ có siêu dữ liệu, chưa có tệp đính kèm để tải xuống.')
+      return
+    }
+    if (downloadingId) return
+    setDownloadingId(file.id)
+    try {
+      await downloadAuthenticatedBlob(targetPath, file.name)
+    } catch (error) {
+      onNotify(error instanceof ApiError ? error.message : 'Không thể tải xuống tài liệu.')
+    } finally {
+      setDownloadingId(null)
     }
   }
 
@@ -210,7 +274,7 @@ export function LibraryPage({
               </span>
             </div>
           </div>
-          <span className="library-storage-note">Siêu dữ liệu học liệu MVP</span>
+          <span className="library-storage-note">Lưu trữ tệp nhị phân</span>
         </div>
       )}
 
@@ -264,6 +328,19 @@ export function LibraryPage({
                   <Icon name={iconName} size={22} />
                 </span>
                 <div className="file-actions">
+                  {(file.downloadUrl || file.storageKey) && (
+                    <button
+                      type="button"
+                      aria-label={`Tải xuống ${file.name}`}
+                      disabled={downloadingId === file.id}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void handleDownloadMaterial(file)
+                      }}
+                    >
+                      <Icon name="download" size={15}  />
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Xem chi tiết ${file.name}`}
@@ -363,12 +440,25 @@ export function LibraryPage({
               )}
 
               <label className="form-field">
+                <span>Chọn tệp tải lên</span>
+                <input
+                  type="file"
+                  onChange={(e) => handleFilePicked(e.target.files?.[0] ?? null)}
+                  required
+                />
+                {uploadFile && (
+                  <small style={{ color: 'var(--muted)', marginTop: '4px' }}>
+                    {uploadFile.name} • {formatFileSize(uploadFile.size)}
+                  </small>
+                )}
+              </label>
+
+              <label className="form-field">
                 <span>Tên tài liệu</span>
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ví dụ: Slide Chương II – Hàm số bậc hai.pptx"
-                  autoFocus
                   required
                 />
               </label>
@@ -386,29 +476,17 @@ export function LibraryPage({
                   </select>
                 </label>
                 <label className="form-field">
-                  <span>Dung lượng (MB)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={sizeMb}
-                    onChange={(e) => setSizeMb(e.target.value)}
-                    required
-                  />
+                  <span>Gắn với lớp học (tùy chọn)</span>
+                  <select value={classId} onChange={(e) => setClassId(e.target.value)}>
+                    <option value="">Dùng chung toàn không gian</option>
+                    {classes.map((cls) => (
+                      <option key={cls.id} value={cls.id}>
+                        {cls.title} ({cls.grade})
+                      </option>
+                    ))}
+                  </select>
                 </label>
               </div>
-
-              <label className="form-field">
-                <span>Gắn với lớp học (tùy chọn)</span>
-                <select value={classId} onChange={(e) => setClassId(e.target.value)}>
-                  <option value="">Dùng chung toàn không gian</option>
-                  {classes.map((cls) => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.title} ({cls.grade})
-                    </option>
-                  ))}
-                </select>
-              </label>
 
               <div className="modal-actions">
                 <button
@@ -476,20 +554,27 @@ export function LibraryPage({
                 </div>
               </div>
 
-              <div className="modal-note">
-                <span>Lưu ý MVP</span>
-                Phiên bản hiện tại quản lý siêu dữ liệu tài liệu theo lớp và không gian học tập.
-                Tải trực tiếp tệp nhị phân sẽ được kích hoạt khi kết nối dịch vụ lưu trữ đối tượng.
-              </div>
-
               <div className="modal-actions modal-actions-spread">
-                <button
-                  type="button"
-                  className="button button-muted"
-                  onClick={() => setSelectedFile(null)}
-                >
-                  Đóng
-                </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="button button-muted"
+                    onClick={() => setSelectedFile(null)}
+                  >
+                    Đóng
+                  </button>
+                  {(selectedFile.downloadUrl || selectedFile.storageKey) && (
+                    <button
+                      type="button"
+                      className="button button-primary"
+                      disabled={downloadingId === selectedFile.id}
+                      onClick={() => void handleDownloadMaterial(selectedFile)}
+                    >
+                      <Icon name="download" size={15}  />{' '}
+                      {downloadingId === selectedFile.id ? 'Đang tải...' : 'Tải xuống'}
+                    </button>
+                  )}
+                </div>
                 {canManage && (
                   <button
                     type="button"

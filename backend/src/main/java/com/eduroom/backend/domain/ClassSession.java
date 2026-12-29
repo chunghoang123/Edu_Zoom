@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
 public class ClassSession extends BaseEntity {
 
     public enum SessionStatus {
-        SCHEDULED, LIVE, ENDED
+        SCHEDULED, LIVE, ENDED, CANCELLED
     }
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
@@ -35,11 +35,23 @@ public class ClassSession extends BaseEntity {
 
     private String room;
 
+    @Column(name = "agora_channel_name", length = 100)
+    private String agoraChannelName;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private SessionStatus status;
 
     private boolean recording = false;
+
+    @Column(name = "recording_id", length = 120)
+    private String recordingId;
+
+    @Column(name = "recording_resource_id", length = 255)
+    private String recordingResourceId;
+
+    @Column(name = "recording_status", length = 30)
+    private String recordingStatus;
 
     @Column(name = "started_at")
     private LocalDateTime startedAt;
@@ -120,5 +132,37 @@ public class ClassSession extends BaseEntity {
 
     public void setEndedAt(LocalDateTime endedAt) {
         this.endedAt = endedAt;
+    }
+
+    public String getAgoraChannelName() {
+        return agoraChannelName;
+    }
+
+    public void setAgoraChannelName(String agoraChannelName) {
+        this.agoraChannelName = agoraChannelName;
+    }
+
+    public String getRecordingId() {
+        return recordingId;
+    }
+
+    public void setRecordingId(String recordingId) {
+        this.recordingId = recordingId;
+    }
+
+    public String getRecordingResourceId() {
+        return recordingResourceId;
+    }
+
+    public void setRecordingResourceId(String recordingResourceId) {
+        this.recordingResourceId = recordingResourceId;
+    }
+
+    public String getRecordingStatus() {
+        return recordingStatus;
+    }
+
+    public void setRecordingStatus(String recordingStatus) {
+        this.recordingStatus = recordingStatus;
     }
 }

@@ -3,10 +3,12 @@ import { Icon } from '../components/Icon'
 import {
   ApiError,
   createAssignment,
+  downloadAuthenticatedBlob,
   fetchSubmissions,
   gradeSubmission,
   publishAssignmentGrades,
   submitAssignment,
+  uploadSubmissionFile,
 } from '../api/client'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { Badge, Progress } from '../components/ui'
@@ -112,7 +114,9 @@ export function AssignmentsPage({
 
   // Trạng thái nộp bài của học sinh
   const [studentContent, setStudentContent] = useState('')
+  const [studentFile, setStudentFile] = useState<File | null>(null)
   const [submittingWork, setSubmittingWork] = useState(false)
+  const [downloadingSubId, setDownloadingSubId] = useState<number | null>(null)
 
   const createDialogRef = useDialogFocus(createOpen, () => setCreateOpen(false))
   const detailDialogRef = useDialogFocus(Boolean(selected), () => setSelected(null))
@@ -123,6 +127,7 @@ export function AssignmentsPage({
     setSubLoading(true)
     setSubError(null)
     setSubmissions([])
+    setStudentFile(null)
     setSelected(item)
   }
 
@@ -272,13 +277,31 @@ export function AssignmentsPage({
     }
   }
 
+  const handleDownloadSubmissionFile = async (sub: AssignmentSubmission) => {
+    const targetPath =
+      sub.downloadUrl ||
+      (sub.fileKey ? `/api/files/download?key=${encodeURIComponent(sub.fileKey)}` : '')
+    if (!targetPath || downloadingSubId === sub.id) return
+    setDownloadingSubId(sub.id)
+    try {
+      await downloadAuthenticatedBlob(targetPath, sub.fileName || `submission-${sub.id}`)
+    } catch (error) {
+      onNotify(error instanceof ApiError ? error.message : 'Không thể tải tệp bài nộp.')
+    } finally {
+      setDownloadingSubId(null)
+    }
+  }
+
   const handleStudentSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!selected || !studentContent.trim() || submittingWork) return
+    if (!selected || (!studentContent.trim() && !studentFile) || submittingWork) return
     setSubmittingWork(true)
     setSubError(null)
     try {
-      const saved = await submitAssignment(selected.id, studentContent.trim())
+      const saved = studentFile
+        ? await uploadSubmissionFile(selected.id, studentFile, studentContent.trim())
+        : await submitAssignment(selected.id, studentContent.trim())
+      setStudentFile(null)
       setSubmissions((prev) => {
         const exists = prev.some((s) => s.id === saved.id)
         return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [saved, ...prev]
@@ -858,7 +881,23 @@ export function AssignmentsPage({
                             </div>
                           </div>
 
-                          <div className="submission-content">{sub.content}</div>
+                          {sub.content && <div className="submission-content">{sub.content}</div>}
+
+                          {(sub.downloadUrl || sub.fileKey) && (
+                            <div style={{ marginBottom: '10px' }}>
+                              <button
+                                type="button"
+                                className="button button-small button-muted"
+                                disabled={downloadingSubId === sub.id}
+                                onClick={() => void handleDownloadSubmissionFile(sub)}
+                              >
+                                <Icon name="download" size={14}  />{' '}
+                                {downloadingSubId === sub.id
+                                  ? 'Đang tải...'
+                                  : sub.fileName || 'Tải tệp đính kèm'}
+                              </button>
+                            </div>
+                          )}
 
                           <div className="grading-row">
                             <label className="grading-score-field">
@@ -951,6 +990,21 @@ export function AssignmentsPage({
                             </span>
                           </div>
                         )}
+                        {(mySubmission.downloadUrl || mySubmission.fileKey) && (
+                          <div style={{ marginTop: '8px' }}>
+                            <button
+                              type="button"
+                              className="button button-small button-muted"
+                              disabled={downloadingSubId === mySubmission.id}
+                              onClick={() => void handleDownloadSubmissionFile(mySubmission)}
+                            >
+                              <Icon name="download" size={14}  />{' '}
+                              {downloadingSubId === mySubmission.id
+                                ? 'Đang tải...'
+                                : mySubmission.fileName || 'Tải tệp đã nộp'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -958,13 +1012,26 @@ export function AssignmentsPage({
                       <label className="form-field">
                         <span>Nội dung bài làm</span>
                         <textarea
-                          rows={6}
+                          rows={5}
                           value={studentContent}
                           onChange={(e) => setStudentContent(e.target.value)}
-                          placeholder="Nhập câu trả lời hoặc dán liên kết bài làm của bạn..."
+                          placeholder="Nhập câu trả lời, ghi chú hoặc đính kèm tệp bên dưới..."
                           disabled={selected.status === 'closed'}
-                          required
                         />
+                      </label>
+
+                      <label className="form-field">
+                        <span>Đính kèm tệp bài làm (tùy chọn)</span>
+                        <input
+                          type="file"
+                          disabled={selected.status === 'closed'}
+                          onChange={(e) => setStudentFile(e.target.files?.[0] ?? null)}
+                        />
+                        {studentFile && (
+                          <small style={{ color: 'var(--muted)', marginTop: '4px' }}>
+                            {studentFile.name} ({Math.max(1, Math.round(studentFile.size / 1024))} KB)
+                          </small>
+                        )}
                       </label>
 
                       <div className="modal-actions">
@@ -980,7 +1047,7 @@ export function AssignmentsPage({
                           className="button button-primary"
                           disabled={
                             selected.status === 'closed' ||
-                            !studentContent.trim() ||
+                            (!studentContent.trim() && !studentFile) ||
                             submittingWork
                           }
                         >

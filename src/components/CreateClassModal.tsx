@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Icon } from './Icon'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import type { ClassMode, CreateClassInput } from '../types'
@@ -15,6 +15,17 @@ export function CreateClassModal({
   onClose: () => void
   onCreate: (input: CreateClassInput) => Promise<void> | void
 }) {
+  if (!open) return null
+  return <CreateClassModalContent onClose={onClose} onCreate={onCreate} />
+}
+
+function CreateClassModalContent({
+  onClose,
+  onCreate,
+}: {
+  onClose: () => void
+  onCreate: (input: CreateClassInput) => Promise<void> | void
+}) {
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState(subjects[0])
   const [grade, setGrade] = useState(grades[0])
@@ -24,21 +35,7 @@ export function CreateClassModal({
   const [mode, setMode] = useState<ClassMode>('ONLINE')
   const [submitting, setSubmitting] = useState(false)
 
-  useEffect(() => {
-    if (!open) return
-    setTitle('')
-    setSubject(subjects[0])
-    setGrade(grades[0])
-    setSchedule('Thứ 2, 4, 6')
-    setTime('08:30 – 09:45')
-    setCapacity(30)
-    setMode('ONLINE')
-    setSubmitting(false)
-  }, [open])
-
-  const dialogRef = useDialogFocus(open, onClose)
-
-  if (!open) return null
+  const dialogRef = useDialogFocus(true, onClose)
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()

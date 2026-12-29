@@ -1,5 +1,12 @@
 # Profile prod: PostgreSQL (SRS). Khai báo đủ biến môi trường trước khi chạy.
 # Lệnh chạy nhanh bằng Docker: xem docker-compose.yml cùng thư mục.
+springdoc:
+  # Tắt tài liệu API công khai ở prod (chỉ bật tường minh khi cần vận hành).
+  api-docs:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_SWAGGER_ENABLED:false}
+
 spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/eduroom}
@@ -14,5 +21,13 @@ spring:
     show-sql: false
 
 eduroom:
+  jwt:
+    # Không fallback secret mẫu ở prod: JwtService sẽ từ chối khởi động nếu thiếu/yếu.
+    secret: ${EDUROOM_JWT_SECRET:}
   seed:
     enabled: ${SEED_ENABLED:false}
+  storage:
+    provider: ${EDUROOM_STORAGE_PROVIDER:${STORAGE_PROVIDER:local}}
+    local-dir: ${EDUROOM_STORAGE_LOCAL_DIR:/app/data/uploads}
+  mail:
+    enabled: ${EDUROOM_MAIL_ENABLED:false}

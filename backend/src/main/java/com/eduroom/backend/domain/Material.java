@@ -42,6 +42,19 @@ public class Material extends BaseEntity {
 
     private String color;
 
+    @Column(name = "storage_key", length = 500)
+    private String storageKey;
+
+    @Column(name = "content_type", length = 150)
+    private String contentType;
+
+    @Column(name = "folder_path", length = 300)
+    private String folderPath;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "org_id")
+    private Organization organization;
+
     public Material() {
     }
 
@@ -91,5 +104,37 @@ public class Material extends BaseEntity {
 
     public void setColor(String color) {
         this.color = color;
+    }
+
+    public String getStorageKey() {
+        return storageKey;
+    }
+
+    public void setStorageKey(String storageKey) {
+        this.storageKey = storageKey;
+    }
+
+    public String getContentType() {
+        return contentType;
+    }
+
+    public void setContentType(String contentType) {
+        this.contentType = contentType;
+    }
+
+    public String getFolderPath() {
+        return folderPath;
+    }
+
+    public void setFolderPath(String folderPath) {
+        this.folderPath = folderPath;
+    }
+
+    public Organization getOrganization() {
+        return organization;
+    }
+
+    public void setOrganization(Organization organization) {
+        this.organization = organization;
     }
 }

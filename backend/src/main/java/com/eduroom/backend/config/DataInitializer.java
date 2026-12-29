@@ -66,7 +66,7 @@ import org.springframework.transaction.annotation.Transactional;
  * </ul>
  */
 @Component
-@ConditionalOnProperty(name = "eduroom.seed.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnProperty(name = "eduroom.seed.enabled", havingValue = "true")
 public class DataInitializer implements ApplicationRunner {
 
     private final UserRepository userRepository;

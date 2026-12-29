@@ -36,6 +36,12 @@ public class Assignment extends BaseEntity {
     @Column(name = "due_at", nullable = false)
     private LocalDateTime dueAt;
 
+    @Column(name = "max_score", nullable = false)
+    private double maxScore = 10.0;
+
+    @Column(name = "grades_published", nullable = false)
+    private boolean gradesPublished = false;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private AssignmentStatus status;
@@ -81,6 +87,22 @@ public class Assignment extends BaseEntity {
 
     public void setDueAt(LocalDateTime dueAt) {
         this.dueAt = dueAt;
+    }
+
+    public double getMaxScore() {
+        return maxScore;
+    }
+
+    public void setMaxScore(double maxScore) {
+        this.maxScore = maxScore;
+    }
+
+    public boolean isGradesPublished() {
+        return gradesPublished;
+    }
+
+    public void setGradesPublished(boolean gradesPublished) {
+        this.gradesPublished = gradesPublished;
     }
 
     public AssignmentStatus getStatus() {

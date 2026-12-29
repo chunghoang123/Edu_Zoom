@@ -9,6 +9,7 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.time.LocalDate;
 
 /**
  * Lớp học (không đặt tên là "Class" vì trùng từ khóa Java).
@@ -21,6 +22,25 @@ public class SchoolClass extends BaseEntity {
     public enum ClassStatus {
         LIVE, UPCOMING, DONE
     }
+
+    public enum Mode {
+        ONLINE, HYBRID
+    }
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "org_id")
+    private Organization organization;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "course_id")
+    private Course course;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private Mode mode = Mode.ONLINE;
+
+    @Column(name = "starts_on")
+    private LocalDate startsOn;
 
     @Column(nullable = false)
     private String title;
@@ -64,6 +84,38 @@ public class SchoolClass extends BaseEntity {
     private int todoCount = 0;
 
     public SchoolClass() {
+    }
+
+    public Organization getOrganization() {
+        return organization;
+    }
+
+    public void setOrganization(Organization organization) {
+        this.organization = organization;
+    }
+
+    public Course getCourse() {
+        return course;
+    }
+
+    public void setCourse(Course course) {
+        this.course = course;
+    }
+
+    public Mode getMode() {
+        return mode;
+    }
+
+    public void setMode(Mode mode) {
+        this.mode = mode;
+    }
+
+    public LocalDate getStartsOn() {
+        return startsOn;
+    }
+
+    public void setStartsOn(LocalDate startsOn) {
+        this.startsOn = startsOn;
     }
 
     public String getTitle() {

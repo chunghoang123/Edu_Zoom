@@ -106,7 +106,7 @@ export function MessagesPage({
         <div>
           <span className="eyebrow">Kết nối lớp học</span>
           <h1>Tin nhắn</h1>
-          <p>Trao đổi với học sinh, phụ huynh và đồng nghiệp ngay trong không gian dạy học.</p>
+          <p>Trao đổi với học sinh, giáo viên và nhà trường ngay trong không gian dạy học.</p>
         </div>
       </div>
 

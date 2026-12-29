@@ -12,6 +12,13 @@ dist
 dist-ssr
 *.local
 
+# Bí mật môi trường & dữ liệu dev (không commit)
+.env
+.env.*
+!.env.example
+backend/data/
+backend/target/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -22,3 +29,15 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Chứng chỉ tự ký phục vụ HTTPS LAN dev
+.lan-cert/
+
+# Binary đóng gói EduZoomHelper.exe
+public/EduZoomHelper.exe
+desktop-helper/build/
+desktop-helper/dist/
+desktop-helper/*.spec
+
+__pycache__/
+*.py[cod]

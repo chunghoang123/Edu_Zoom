@@ -62,6 +62,16 @@ public class MessageService {
         return result;
     }
 
+    /** Đánh dấu đã đọc tường minh (frontend gọi khi mở hội thoại, thay cho side-effect chỉ dựa vào GET). */
+    public ThreadDto markRead(long conversationId, AppUserPrincipal me) {
+        Conversation conversation = loadOwned(conversationId, me);
+        if (conversation.getUnreadCount() > 0) {
+            conversation.setUnreadCount(0);
+            conversationRepository.save(conversation);
+        }
+        return toThreadDto(conversation);
+    }
+
     public MessageDto send(long conversationId, AppUserPrincipal me, String body) {
         Conversation conversation = loadOwned(conversationId, me);
         ChatMessage message = new ChatMessage();

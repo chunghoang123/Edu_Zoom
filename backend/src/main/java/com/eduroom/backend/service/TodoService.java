@@ -64,6 +64,9 @@ public class TodoService {
         task.setDone(false);
 
         SchoolClass schoolClass = command.classId() == null ? null : classService.loadActive(command.classId());
+        if (schoolClass != null) {
+            classService.requireClassOwner(schoolClass, me);
+        }
         task.setSchoolClass(schoolClass);
         if (!isBlank(command.className())) {
             task.setClassName(command.className().trim());
@@ -101,6 +104,24 @@ public class TodoService {
             }
         }
         return toDto(task);
+    }
+
+    public void delete(long taskId, AppUserPrincipal me) {
+        TodoTask task = taskRepository.findById(taskId)
+                .filter(t -> !t.isDeleted())
+                .orElseThrow(() -> ApiException.notFound("Việc cần làm", taskId));
+        if (!me.isAdmin() && !task.getTeacher().getId().equals(me.userId())) {
+            throw ApiException.forbidden("Việc này thuộc về giáo viên khác");
+        }
+        boolean wasOpen = !task.isDone();
+        task.markDeleted();
+        taskRepository.save(task);
+        if (wasOpen && task.getSchoolClass() != null) {
+            SchoolClass schoolClass = task.getSchoolClass();
+            schoolClass.setTodoCount(Math.max(0, schoolClass.getTodoCount() - 1));
+            classRepository.save(schoolClass);
+        }
+        auditService.logById(me.userId(), "TASK_DELETED", "Task", task.getId(), task.getTitle());
     }
 
     @Transactional(readOnly = true)

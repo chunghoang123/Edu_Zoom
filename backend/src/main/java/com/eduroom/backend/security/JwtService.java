@@ -15,6 +15,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +28,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class JwtService {
 
+    /** Secret mẫu chỉ dành cho dev/test; profile prod bị chặn nếu còn dùng giá trị này. */
+    public static final String DEV_DEFAULT_SECRET = "eduroom-dev-secret-change-me-in-production-please";
+
     private static final Pattern SUB_PATTERN = Pattern.compile("\"sub\":\"(\\d+)\"");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("\"email\":\"([^\"]*)\"");
     private static final Pattern ROLES_PATTERN = Pattern.compile("\"roles\":\\[([^]]*)]");
@@ -34,11 +39,13 @@ public class JwtService {
     private final byte[] secret;
     private final long accessMinutes;
 
-    public JwtService(BackendProperties properties) {
+    public JwtService(BackendProperties properties, Environment environment) {
         String value = properties.getJwt().getSecret();
-        if (value == null || value.length() < 32) {
+        boolean prodProfile = environment != null && environment.acceptsProfiles(Profiles.of("prod"));
+        if (value == null || value.length() < 32 || (prodProfile && DEV_DEFAULT_SECRET.equals(value))) {
             throw new IllegalStateException(
-                    "EDUROOM_JWT_SECRET phải có ít nhất 32 ký tự (đặt qua biến môi trường khi triển khai).");
+                    "EDUROOM_JWT_SECRET phải có ít nhất 32 ký tự và không được dùng secret mẫu "
+                            + "(đặt qua biến môi trường khi triển khai).");
         }
         this.secret = value.getBytes(StandardCharsets.UTF_8);
         this.accessMinutes = properties.getJwt().getAccessMinutes();

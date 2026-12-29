@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../components/Icon'
+import type {
+  RemoteControlEvent,
+  RemoteLaserPoint,
+  ScreenAnnotationStroke,
+} from '../components/ScreenAnnotationOverlay'
 import type { FormEvent, PointerEvent as ReactPointerEvent } from 'react'
 import {
   ApiError,
@@ -8,12 +13,18 @@ import {
   endSession,
   fetchMyConsents,
   fetchSessionState,
+  fetchSessionVideoToken,
   fetchWeekSchedule,
+  fetchWhiteboardState,
+  getAccessToken,
   joinSession,
   leaveSession,
   markStudentAttendance,
+  saveWhiteboardState,
   sendSessionMessage,
   startSession,
+  startSessionRecording,
+  stopSessionRecording,
   submitConsent,
   updateMyAttendance,
   votePoll,
@@ -29,7 +40,11 @@ import type {
   SessionState,
 } from '../types'
 
+const VideoConference = lazy(() => import('../components/VideoConference'))
+type VideoViewMode = 'dock' | 'gallery'
+
 type BoardTool = 'select' | 'pen' | 'highlight' | 'line' | 'rect' | 'eraser'
+type BoardTheme = 'chalkboard' | 'slate' | 'white'
 type SideTab = 'participants' | 'chat' | 'tasks'
 
 interface NormalizedPoint {
@@ -49,11 +64,12 @@ const ZOOM_MIN = 25
 const ZOOM_MAX = 400
 
 const BOARD_COLORS = [
-  { value: '#0037b0', label: 'Xanh cobalt' },
-  { value: '#ba1a1a', label: 'Đỏ' },
-  { value: '#15803d', label: 'Xanh lá' },
-  { value: '#f59e0b', label: 'Vàng hổ phách' },
-  { value: '#1a1b23', label: 'Đen' },
+  { value: '#f8fafc', label: 'Phấn trắng' },
+  { value: '#fde047', label: 'Phấn vàng' },
+  { value: '#34d399', label: 'Phấn xanh ngọc' },
+  { value: '#fb7185', label: 'Phấn đỏ' },
+  { value: '#38bdf8', label: 'Phấn xanh lam' },
+  { value: '#141c24', label: 'Mực đen' },
 ]
 
 const BOARD_TOOLS: { id: BoardTool; label: string; icon: string }[] = [
@@ -176,10 +192,15 @@ function formatTimer(total: number): string {
   return [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':')
 }
 
+function normalizeSessionStatus(status?: string | null): string {
+  return (status ?? '').trim().toUpperCase()
+}
+
 function initialsOf(name: string): string {
+  const cleaned = name.replace(/\s*\([^)]*\)\s*/g, ' ').trim() || name.trim()
   return (
-    name
-      .split(' ')
+    cleaned
+      .split(/\s+/)
       .filter(Boolean)
       .slice(-2)
       .map((part) => part[0])
@@ -189,13 +210,54 @@ function initialsOf(name: string): string {
 }
 
 function shortNameOf(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (parts.length <= 2) return name
+  const cleaned = name.replace(/\s*\([^)]*\)\s*/g, ' ').trim() || name.trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length <= 2) return cleaned
   return parts.slice(-2).join(' ')
 }
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback
+}
+
+function buildClassroomWsUrl(sessionId: string | number, token: string): string {
+  const apiUrl = import.meta.env.VITE_API_URL as string | undefined
+  let wsOrigin: string
+  if (apiUrl && /^https?:\/\//i.test(apiUrl)) {
+    const parsed = new URL(apiUrl)
+    wsOrigin = `${parsed.protocol === 'https:' ? 'wss:' : 'ws:'}//${parsed.host}`
+  } else {
+    wsOrigin = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
+  }
+  const params = new URLSearchParams({
+    sessionId: String(sessionId),
+    token,
+  })
+  return `${wsOrigin}/ws/classroom?${params.toString()}`
+}
+
+function parseWhiteboardPages(pagesJson: string | null | undefined): Record<number, Stroke[]> {
+  if (!pagesJson || !pagesJson.trim()) return {}
+  try {
+    const parsed = JSON.parse(pagesJson) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    const source =
+      'strokesBySlide' in parsed &&
+      parsed.strokesBySlide &&
+      typeof parsed.strokesBySlide === 'object'
+        ? (parsed.strokesBySlide as Record<string, unknown>)
+        : (parsed as Record<string, unknown>)
+    const result: Record<number, Stroke[]> = {}
+    for (const [key, value] of Object.entries(source)) {
+      const idx = Number(key)
+      if (Number.isInteger(idx) && idx >= 0 && Array.isArray(value)) {
+        result[idx] = value as Stroke[]
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
 }
 
 function renderStroke(
@@ -259,27 +321,32 @@ export function Classroom({
   user,
   sessionId,
   classItem,
+  allowRecording = true,
   onLeave,
   onNotify,
 }: {
   user: AuthUser
   sessionId: string | number | null
   classItem: ClassItem | null
+  allowRecording?: boolean
   onLeave: () => void
   onNotify: (message: string) => void
 }) {
   const isStaff = user.role === 'ADMIN' || user.role === 'TEACHER' || user.role === 'ASSISTANT'
   const isStudent = user.role === 'STUDENT'
 
-  const [activeSessionId, setActiveSessionId] = useState<string | number | null>(sessionId)
-  const [discovering, setDiscovering] = useState(sessionId == null)
-  const [availableSchedule, setAvailableSchedule] = useState<ScheduleItem[]>([])
+  const [pickedSessionId, setPickedSessionId] = useState<string | number | null>(null)
+  const activeSessionId = sessionId ?? pickedSessionId
+  const [availableSchedule, setAvailableSchedule] = useState<ScheduleItem[] | null>(null)
+  const discovering = activeSessionId == null && availableSchedule === null
   const [sessionState, setSessionState] = useState<SessionState | null>(null)
   const [loadingState, setLoadingState] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [joined, setJoined] = useState(false)
+  const [joinedSessionId, setJoinedSessionId] = useState<string | number | null>(null)
+  const joined = activeSessionId != null && joinedSessionId === activeSessionId
+  const [wsConnected, setWsConnected] = useState(false)
 
-  const [elapsed, setElapsed] = useState(0)
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const [micOn, setMicOn] = useState(isStaff)
   const [cameraOn, setCameraOn] = useState(isStaff)
   const [handRaised, setHandRaised] = useState(false)
@@ -305,18 +372,63 @@ export function Classroom({
   const [recordingConsent, setRecordingConsent] = useState<boolean | null>(null)
   const [consentBusy, setConsentBusy] = useState(false)
 
-  // Slide & whiteboard state
+  // Slide & whiteboard state (ClassIn Blackboard Studio)
   const [slideIndex, setSlideIndex] = useState(0)
   const [slideMenuOpen, setSlideMenuOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [tool, setTool] = useState<BoardTool>('pen')
   const [brushColor, setBrushColor] = useState(BOARD_COLORS[0].value)
+  const [boardTheme, setBoardTheme] = useState<BoardTheme>('chalkboard')
+  const [showCourseware, setShowCourseware] = useState(true)
+  const [allowStudentDraw, setAllowStudentDraw] = useState(false)
+  const [allowedStudentIds, setAllowedStudentIds] = useState<number[]>([])
   const [strokesBySlide, setStrokesBySlide] = useState<Record<number, Stroke[]>>({})
   const [redoBySlide, setRedoBySlide] = useState<Record<number, Stroke[]>>({})
   const [draftStroke, setDraftStroke] = useState<Stroke | null>(null)
   const [zoom, setZoom] = useState(100)
   const [pan, setPan] = useState({ x: 0, y: 0 })
+
+  // ClassIn Teaching Toolbox state (Trophy, Timer, Random Picker, Responder Buzzer)
+  const [toolboxOpen, setToolboxOpen] = useState(false)
+  const [trophiesByUser, setTrophiesByUser] = useState<Record<string, number>>({})
+  const [trophyBanner, setTrophyBanner] = useState<{ name: string; total: number } | null>(null)
+  const [randomPicked, setRandomPicked] = useState<{ name: string } | null>(null)
+  const [responder, setResponder] = useState<{
+    active: boolean
+    winnerId: number | null
+    winnerName: string | null
+  }>({ active: false, winnerId: null, winnerName: null })
+  const [classTimer, setClassTimer] = useState<{
+    visible: boolean
+    running: boolean
+    durationSec: number
+    remainingSec: number
+    endsAtMs: number | null
+  }>({
+    visible: false,
+    running: false,
+    durationSec: 180,
+    remainingSec: 180,
+    endsAtMs: null,
+  })
+
+  // Video call & recording state
+  const [videoToken, setVideoToken] = useState<string | null>(null)
+  const [channelName, setChannelName] = useState<string | null>(null)
+  const [appId, setAppId] = useState<string | null>(null)
+  const [videoCallReady, setVideoCallReady] = useState(false)
+  const [videoViewMode, setVideoViewMode] = useState<VideoViewMode>('dock')
+  const [recordingBusy, setRecordingBusy] = useState(false)
+  const [screenAnnotations, setScreenAnnotations] = useState<ScreenAnnotationStroke[]>([])
+  const [screenPast, setScreenPast] = useState<ScreenAnnotationStroke[][]>([])
+  const [screenFuture, setScreenFuture] = useState<ScreenAnnotationStroke[][]>([])
+  const [screenReplaying, setScreenReplaying] = useState(false)
+  const screenReplayTimerRef = useRef<number | null>(null)
+  const screenReplayTargetRef = useRef<ScreenAnnotationStroke[]>([])
+  const [remoteScreenSharerUid, setRemoteScreenSharerUid] = useState<string | null>(null)
+  const [remoteLaser, setRemoteLaser] = useState<RemoteLaserPoint | null>(null)
+  const remoteLaserTimerRef = useRef<number | null>(null)
 
   const classroomRef = useRef<HTMLDivElement>(null)
   const boardWrapRef = useRef<HTMLDivElement>(null)
@@ -325,6 +437,18 @@ export function Classroom({
   const chatListRef = useRef<HTMLDivElement>(null)
   const joinedSessionRef = useRef<string | number | null>(null)
   const leftExplicitlyRef = useRef(false)
+  const wsRef = useRef<WebSocket | null>(null)
+  const wsConnectedRef = useRef(false)
+  const whiteboardSaveTimerRef = useRef<number | null>(null)
+  const trophyBannerTimerRef = useRef<number | null>(null)
+  const responderRef = useRef(responder)
+  useEffect(() => {
+    responderRef.current = responder
+  }, [responder])
+  const slideIndexRef = useRef(slideIndex)
+  useEffect(() => {
+    slideIndexRef.current = slideIndex
+  }, [slideIndex])
   const drawingPointerIdRef = useRef<number | null>(null)
   const panDragRef = useRef<{
     pointerId: number
@@ -335,39 +459,31 @@ export function Classroom({
   } | null>(null)
 
   const slide = SLIDES[slideIndex]
+  const canDraw = useMemo(
+    () => isStaff || allowStudentDraw || allowedStudentIds.includes(Number(user.id)),
+    [allowStudentDraw, allowedStudentIds, isStaff, user.id],
+  )
   const currentStrokes = useMemo(
     () => strokesBySlide[slideIndex] ?? [],
     [strokesBySlide, slideIndex],
   )
   const currentRedo = useMemo(() => redoBySlide[slideIndex] ?? [], [redoBySlide, slideIndex])
 
-  // Sync prop changes
-  useEffect(() => {
-    if (sessionId != null) {
-      setActiveSessionId(sessionId)
-      setDiscovering(false)
-    }
-  }, [sessionId])
-
   // If no sessionId passed, discover a LIVE session from week schedule
   useEffect(() => {
     if (activeSessionId != null) return
     let cancelled = false
-    setDiscovering(true)
     fetchWeekSchedule()
       .then((items) => {
         if (cancelled) return
         setAvailableSchedule(items)
         const live = items.find((item) => item.status === 'live')
         if (live) {
-          setActiveSessionId(live.id)
+          setPickedSessionId(live.id)
         }
       })
       .catch(() => {
         if (!cancelled) setAvailableSchedule([])
-      })
-      .finally(() => {
-        if (!cancelled) setDiscovering(false)
       })
     return () => {
       cancelled = true
@@ -399,23 +515,214 @@ export function Classroom({
     }
   }, [user.id])
 
-  // Initial load + join LIVE session + 4s polling + leave on unmount
+  // Fetch Agora video token when entering a LIVE session
+  const sessionStatus = normalizeSessionStatus(sessionState?.session?.status)
+  useEffect(() => {
+    if (activeSessionId == null || sessionStatus !== 'LIVE') {
+      return
+    }
+    let cancelled = false
+    const loadVideoToken = async () => {
+      try {
+        const tokenData = await fetchSessionVideoToken(Number(activeSessionId))
+        if (cancelled) return
+        setVideoToken(tokenData.token)
+        setChannelName(tokenData.channelName)
+        setAppId(tokenData.appId)
+        setVideoCallReady(true)
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Failed to fetch video token:', err)
+          setVideoCallReady(false)
+        }
+      }
+    }
+    void loadVideoToken()
+    return () => {
+      cancelled = true
+    }
+  }, [activeSessionId, sessionStatus])
+
+  const handleRefreshVideoToken = useCallback(async (): Promise<string | null> => {
+    if (activeSessionId == null) return null
+    try {
+      const tokenData = await fetchSessionVideoToken(Number(activeSessionId))
+      setVideoToken(tokenData.token)
+      setChannelName(tokenData.channelName)
+      setAppId(tokenData.appId)
+      return tokenData.token
+    } catch (err) {
+      onNotify(errorMessage(err, 'Không làm mới được phiên video.'))
+      return null
+    }
+  }, [activeSessionId, onNotify])
+
+  const openDesktopHelper = useCallback(() => {
+    const token = getAccessToken() ?? ''
+    // Dùng thẳng window.location.origin (5173 hoặc 5443 đều đã proxy /api và /ws) để máy khác trong LAN không bị tường lửa chặn cổng 8080
+    const backend = window.location.origin
+    const sessionStr = String(activeSessionId ?? 1)
+    const initialTool = isStaff ? 'pen' : 'cursor'
+    const body = JSON.stringify({
+      backend,
+      sessionId: Number(sessionStr) || 1,
+      email: user.email,
+      token,
+      tool: initialTool,
+      autoHide: true,
+    })
+
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => ctrl.abort(), 300)
+    fetch('http://127.0.0.1:18765/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: ctrl.signal,
+    })
+      .then((res) => {
+        window.clearTimeout(timer)
+        if (!res.ok) throw new Error('helper-not-ok')
+      })
+      .catch(() => {
+        window.clearTimeout(timer)
+        const params = new URLSearchParams({
+          sessionId: sessionStr,
+          email: user.email,
+          backend,
+          token,
+          tool: initialTool,
+        })
+        const link = document.createElement('a')
+        link.href = `eduzoom://start?${params.toString()}`
+        link.style.display = 'none'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        onNotify(
+          'Đang gọi EduZoom Helper... Nếu máy này chưa cài, bấm nút "⬇️ Tải .exe" trên thanh EduZoom rồi mở file vừa tải 1 lần.',
+        )
+      })
+  }, [activeSessionId, isStaff, onNotify, user.email])
+
+  const closeDesktopHelper = useCallback(() => {
+    fetch('http://127.0.0.1:18765/quit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => undefined)
+  }, [])
+
+  const sendWsFrame = useCallback((type: string, payload: unknown, targetUserId?: number | null) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    try {
+      const frame: Record<string, unknown> = { type, payload }
+      if (targetUserId != null) {
+        frame.targetUserId = targetUserId
+      }
+      ws.send(JSON.stringify(frame))
+    } catch {
+      // Ignore transient socket send errors; REST snapshot remains the source of truth
+    }
+  }, [])
+
+  const scheduleWhiteboardSave = useCallback(
+    (
+      nextStrokesBySlide: Record<number, Stroke[]>,
+      nextSlideIndex: number,
+      immediate = false,
+    ) => {
+      if (activeSessionId == null || !canDraw) return
+      if (whiteboardSaveTimerRef.current != null) {
+        window.clearTimeout(whiteboardSaveTimerRef.current)
+        whiteboardSaveTimerRef.current = null
+      }
+      const persist = () => {
+        void saveWhiteboardState(activeSessionId, {
+          pagesJson: JSON.stringify(nextStrokesBySlide),
+          currentPage: nextSlideIndex,
+        }).catch(() => undefined)
+      }
+      if (immediate) {
+        persist()
+      } else {
+        whiteboardSaveTimerRef.current = window.setTimeout(persist, 400)
+      }
+    },
+    [activeSessionId, canDraw],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (whiteboardSaveTimerRef.current != null) {
+        window.clearTimeout(whiteboardSaveTimerRef.current)
+      }
+      if (trophyBannerTimerRef.current != null) {
+        window.clearTimeout(trophyBannerTimerRef.current)
+      }
+      if (screenReplayTimerRef.current != null) {
+        window.clearInterval(screenReplayTimerRef.current)
+      }
+      if (remoteLaserTimerRef.current != null) {
+        window.clearTimeout(remoteLaserTimerRef.current)
+      }
+    }
+  }, [])
+
+  const stopScreenReplay = useCallback(
+    (restoreTarget = false) => {
+      if (screenReplayTimerRef.current != null) {
+        window.clearInterval(screenReplayTimerRef.current)
+        screenReplayTimerRef.current = null
+      }
+      setScreenReplaying(false)
+      if (restoreTarget && screenReplayTargetRef.current.length > 0) {
+        const full = screenReplayTargetRef.current
+        setScreenAnnotations(full)
+        return full
+      }
+      return null
+    },
+    [],
+  )
+
+  // Initial load + join LIVE session + whiteboard snapshot + WebSocket realtime sync + fallback polling
   useEffect(() => {
     if (activeSessionId == null) return
     let cancelled = false
     leftExplicitlyRef.current = false
-    setJoined(false)
 
     const boot = async () => {
-      const state = await loadSessionState(activeSessionId, false)
-      if (cancelled || !state) return
+      const [state, whiteboard] = await Promise.all([
+        loadSessionState(activeSessionId, false),
+        fetchWhiteboardState(activeSessionId).catch(() => null),
+      ])
+      if (cancelled) return
 
-      if (state.session.status === 'LIVE') {
+      if (whiteboard) {
+        setStrokesBySlide(parseWhiteboardPages(whiteboard.pagesJson))
+        setAllowStudentDraw(Boolean(whiteboard.allowStudentDraw))
+        if (Array.isArray(whiteboard.allowedStudentIds)) {
+          setAllowedStudentIds(whiteboard.allowedStudentIds.map((id) => Number(id)))
+        }
+        if (
+          typeof whiteboard.currentPage === 'number' &&
+          whiteboard.currentPage >= 0 &&
+          whiteboard.currentPage < SLIDES.length
+        ) {
+          setSlideIndex(whiteboard.currentPage)
+        }
+      }
+
+      if (!state) return
+
+      if (normalizeSessionStatus(state.session.status) === 'LIVE') {
         try {
           const attendance = await joinSession(activeSessionId)
           if (cancelled) return
           joinedSessionRef.current = activeSessionId
-          setJoined(true)
+          setJoinedSessionId(activeSessionId)
           setMicOn(attendance.mic)
           setCameraOn(attendance.camera)
           setHandRaised(attendance.hand)
@@ -430,8 +737,314 @@ export function Classroom({
 
     void boot()
 
+    let reconnectAttempt = 0
+    let reconnectTimer: number | null = null
+    let pingTimer: number | null = null
+
+    const connectWs = () => {
+      if (cancelled) return
+      const token = getAccessToken()
+      if (!token) return
+
+      let socket: WebSocket
+      try {
+        socket = new WebSocket(buildClassroomWsUrl(activeSessionId, token))
+      } catch {
+        return
+      }
+      wsRef.current = socket
+
+      socket.onopen = () => {
+        if (cancelled) {
+          socket.close()
+          return
+        }
+        reconnectAttempt = 0
+        wsConnectedRef.current = true
+        setWsConnected(true)
+        if (pingTimer != null) window.clearInterval(pingTimer)
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }))
+          }
+        }, 25_000)
+      }
+
+      socket.onmessage = (event) => {
+        if (cancelled || typeof event.data !== 'string') return
+        try {
+          const frame = JSON.parse(event.data) as {
+            type?: string
+            senderUserId?: number | null
+            payload?: Record<string, unknown> | null
+          }
+          const type = frame.type
+          if (!type || type === 'pong' || type === 'connected') return
+          const isSelf = frame.senderUserId != null && frame.senderUserId === user.id
+          const payload = frame.payload ?? {}
+
+          if (type === 'whiteboard-stroke') {
+            if (isSelf) return
+            const targetSlide =
+              typeof payload.slideIndex === 'number' ? payload.slideIndex : slideIndexRef.current
+            if (Array.isArray(payload.strokes)) {
+              setStrokesBySlide((prev) => ({
+                ...prev,
+                [targetSlide]: payload.strokes as Stroke[],
+              }))
+            } else if (payload.stroke && typeof payload.stroke === 'object') {
+              const incomingStroke = payload.stroke as Stroke
+              setStrokesBySlide((prev) => ({
+                ...prev,
+                [targetSlide]: [...(prev[targetSlide] ?? []), incomingStroke],
+              }))
+            }
+            return
+          }
+
+          if (type === 'whiteboard-clear') {
+            if (isSelf) return
+            const targetSlide =
+              typeof payload.slideIndex === 'number' ? payload.slideIndex : slideIndexRef.current
+            setStrokesBySlide((prev) => ({ ...prev, [targetSlide]: [] }))
+            return
+          }
+
+          if (type === 'slide-change') {
+            if (isSelf) return
+            const nextPage =
+              typeof payload.slideIndex === 'number'
+                ? payload.slideIndex
+                : typeof payload.currentPage === 'number'
+                  ? payload.currentPage
+                  : null
+            if (nextPage != null && nextPage >= 0 && nextPage < SLIDES.length) {
+              setSlideIndex(nextPage)
+            }
+            return
+          }
+
+          if (type === 'whiteboard-updated') {
+            if (typeof payload.allowStudentDraw === 'boolean') {
+              setAllowStudentDraw(payload.allowStudentDraw)
+            }
+            if (Array.isArray(payload.allowedStudentIds)) {
+              setAllowedStudentIds(
+                (payload.allowedStudentIds as (string | number)[]).map((id) => Number(id)),
+              )
+            }
+            if (isSelf) return
+            if (typeof payload.pagesJson === 'string') {
+              setStrokesBySlide(parseWhiteboardPages(payload.pagesJson))
+            }
+            if (
+              typeof payload.currentPage === 'number' &&
+              payload.currentPage >= 0 &&
+              payload.currentPage < SLIDES.length
+            ) {
+              setSlideIndex(payload.currentPage)
+            }
+            return
+          }
+
+          if (type === 'draw-permission') {
+            if (typeof payload.allowStudentDraw === 'boolean') {
+              setAllowStudentDraw(payload.allowStudentDraw)
+            }
+            if (Array.isArray(payload.allowedStudentIds)) {
+              setAllowedStudentIds(
+                (payload.allowedStudentIds as (string | number)[]).map((id) => Number(id)),
+              )
+            }
+            return
+          }
+
+          if (type === 'board-theme') {
+            if (
+              payload.boardTheme === 'chalkboard' ||
+              payload.boardTheme === 'slate' ||
+              payload.boardTheme === 'white'
+            ) {
+              setBoardTheme(payload.boardTheme)
+            }
+            if (typeof payload.showCourseware === 'boolean') {
+              setShowCourseware(payload.showCourseware)
+            }
+            return
+          }
+
+          if (type === 'screen-share-state') {
+            if (isSelf) return
+            const active = Boolean(payload.active)
+            const sharerUid =
+              typeof payload.userId === 'string' || typeof payload.userId === 'number'
+                ? String(payload.userId)
+                : frame.senderUserId != null
+                  ? String(frame.senderUserId)
+                  : null
+            if (active && sharerUid) {
+              setRemoteScreenSharerUid(sharerUid)
+              setVideoViewMode('gallery')
+            } else {
+              setRemoteScreenSharerUid((prev) => (prev === sharerUid || !sharerUid ? null : prev))
+              setScreenAnnotations([])
+              setRemoteLaser(null)
+            }
+            return
+          }
+
+          if (type === 'screen-annotate') {
+            if (isSelf) return
+            if (payload.kind === 'laser' && payload.point && typeof payload.point === 'object') {
+              const pt = payload.point as { x?: number; y?: number }
+              if (typeof pt.x === 'number' && typeof pt.y === 'number') {
+                const ts = Date.now()
+                setRemoteLaser({
+                  x: pt.x,
+                  y: pt.y,
+                  color: typeof payload.color === 'string' ? payload.color : '#ff4d4f',
+                  authorId: String(frame.senderUserId ?? ''),
+                  authorName: typeof payload.authorName === 'string' ? payload.authorName : 'Thành viên',
+                  ts,
+                })
+                if (remoteLaserTimerRef.current != null) {
+                  window.clearTimeout(remoteLaserTimerRef.current)
+                }
+                remoteLaserTimerRef.current = window.setTimeout(() => {
+                  setRemoteLaser((curr) => (curr?.ts === ts ? null : curr))
+                }, 1500)
+              }
+              return
+            }
+            if (payload.stroke && typeof payload.stroke === 'object') {
+              const incoming = payload.stroke as ScreenAnnotationStroke
+              setScreenAnnotations((prev) => [...prev, incoming])
+            }
+            return
+          }
+
+          if (type === 'screen-annotate-clear') {
+            if (isSelf) return
+            if (payload.action === 'sync' && Array.isArray(payload.strokes)) {
+              setScreenAnnotations(payload.strokes as ScreenAnnotationStroke[])
+            } else if (payload.action === 'undo') {
+              setScreenAnnotations((prev) => prev.slice(0, -1))
+            } else if (payload.action === 'remove' && typeof payload.strokeId === 'string') {
+              const targetId = payload.strokeId
+              setScreenAnnotations((prev) => prev.filter((s) => s.id !== targetId))
+            } else {
+              setScreenAnnotations([])
+            }
+            return
+          }
+
+          if (type === 'trophy-award') {
+            const studentId = String(payload.studentId ?? '')
+            const studentName = String(payload.studentName ?? 'Học sinh')
+            const nextTotal =
+              typeof payload.total === 'number' ? payload.total : 1
+            if (studentId) {
+              setTrophiesByUser((prev) => ({
+                ...prev,
+                [studentId]: Math.max(nextTotal, (prev[studentId] ?? 0) + (isSelf ? 0 : 1)),
+              }))
+            }
+            setTrophyBanner({ name: studentName, total: nextTotal })
+            if (trophyBannerTimerRef.current != null) {
+              window.clearTimeout(trophyBannerTimerRef.current)
+            }
+            trophyBannerTimerRef.current = window.setTimeout(() => {
+              setTrophyBanner(null)
+            }, 3200)
+            return
+          }
+
+          if (type === 'toolbox-timer') {
+            const visible = Boolean(payload.visible)
+            const running = Boolean(payload.running)
+            const durationSec =
+              typeof payload.durationSec === 'number' ? payload.durationSec : 180
+            const remainingSec =
+              typeof payload.remainingSec === 'number' ? payload.remainingSec : durationSec
+            setClassTimer({
+              visible,
+              running,
+              durationSec,
+              remainingSec,
+              endsAtMs: running ? Date.now() + remainingSec * 1000 : null,
+            })
+            return
+          }
+
+          if (type === 'random-pick') {
+            const pickedName = typeof payload.name === 'string' ? payload.name : null
+            setRandomPicked(pickedName ? { name: pickedName } : null)
+            return
+          }
+
+          if (type === 'responder-state') {
+            setResponder({
+              active: Boolean(payload.active),
+              winnerId: typeof payload.winnerId === 'number' ? payload.winnerId : null,
+              winnerName: typeof payload.winnerName === 'string' ? payload.winnerName : null,
+            })
+            return
+          }
+
+          if (type === 'responder-buzz') {
+            const cur = responderRef.current
+            if (cur.active && !cur.winnerName) {
+              const winnerName = String(payload.userName ?? 'Học sinh')
+              const winnerId =
+                typeof payload.userId === 'number' ? payload.userId : null
+              setResponder({ active: true, winnerId, winnerName })
+            }
+            return
+          }
+
+          if (
+            type.startsWith('session-') ||
+            type.startsWith('chat-') ||
+            type.startsWith('poll-') ||
+            type.startsWith('attendance-') ||
+            type.startsWith('recording-') ||
+            type === 'hand-raise' ||
+            type === 'media-control'
+          ) {
+            void loadSessionState(activeSessionId, true)
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      }
+
+      socket.onclose = () => {
+        wsConnectedRef.current = false
+        setWsConnected(false)
+        if (wsRef.current === socket) {
+          wsRef.current = null
+        }
+        if (pingTimer != null) {
+          window.clearInterval(pingTimer)
+          pingTimer = null
+        }
+        if (!cancelled) {
+          const delay = Math.min(15_000, 1500 * 2 ** reconnectAttempt)
+          reconnectAttempt += 1
+          reconnectTimer = window.setTimeout(connectWs, delay)
+        }
+      }
+    }
+
+    connectWs()
+
+    let pollTick = 0
     const poller = window.setInterval(() => {
-      if (!cancelled) {
+      if (cancelled) return
+      pollTick += 1
+      // When WS is connected, poll every 20s (5 * 4s) as a lightweight safety net;
+      // when WS is disconnected, fall back to 4s polling.
+      if (!wsConnectedRef.current || pollTick % 5 === 0) {
         void loadSessionState(activeSessionId, true)
       }
     }, 4000)
@@ -439,13 +1052,21 @@ export function Classroom({
     return () => {
       cancelled = true
       window.clearInterval(poller)
+      if (reconnectTimer != null) window.clearTimeout(reconnectTimer)
+      if (pingTimer != null) window.clearInterval(pingTimer)
+      wsConnectedRef.current = false
+      setWsConnected(false)
+      if (wsRef.current) {
+        wsRef.current.close()
+        wsRef.current = null
+      }
       if (joinedSessionRef.current === activeSessionId && !leftExplicitlyRef.current) {
         const leavingId = activeSessionId
         joinedSessionRef.current = null
         void leaveSession(leavingId).catch(() => undefined)
       }
     }
-  }, [activeSessionId, loadSessionState, onNotify])
+  }, [activeSessionId, loadSessionState, onNotify, user.id])
 
   // Load BR-10 consent for students
   useEffect(() => {
@@ -472,25 +1093,34 @@ export function Classroom({
     }
   }, [activeSessionId, isStudent])
 
-  // Elapsed timer based on session.startsAt
+  // Elapsed timer + ClassIn floating countdown tick
+  const timerTickNeeded =
+    normalizeSessionStatus(sessionState?.session?.status) === 'LIVE' ||
+    (classTimer.visible && classTimer.running)
   useEffect(() => {
-    const session = sessionState?.session
-    if (!session) {
-      setElapsed(0)
-      return
-    }
-    const computeSeconds = () => {
-      const startMs = new Date(session.startsAt).getTime()
-      if (Number.isNaN(startMs)) return 0
-      const endMs =
-        session.status === 'LIVE' ? Date.now() : new Date(session.endsAt).getTime() || Date.now()
-      return Math.max(0, Math.floor((endMs - startMs) / 1000))
-    }
-    setElapsed(computeSeconds())
-    if (session.status !== 'LIVE') return
-    const timer = window.setInterval(() => setElapsed(computeSeconds()), 1000)
+    if (!timerTickNeeded) return
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [sessionState?.session])
+  }, [timerTickNeeded])
+
+  const timerRemainingSec = useMemo(() => {
+    if (classTimer.running && classTimer.endsAtMs != null) {
+      return Math.max(0, Math.ceil((classTimer.endsAtMs - nowMs) / 1000))
+    }
+    return classTimer.remainingSec
+  }, [classTimer.endsAtMs, classTimer.remainingSec, classTimer.running, nowMs])
+
+  const elapsed = useMemo(() => {
+    const session = sessionState?.session
+    if (!session) return 0
+    const startMs = new Date(session.startsAt).getTime()
+    if (Number.isNaN(startMs)) return 0
+    const endMs =
+      normalizeSessionStatus(session.status) === 'LIVE'
+        ? nowMs
+        : new Date(session.endsAt).getTime() || nowMs
+    return Math.max(0, Math.floor((endMs - startMs) / 1000))
+  }, [sessionState?.session, nowMs])
 
   // Auto-scroll chat to bottom
   const messageCount = sessionState?.messages.length ?? 0
@@ -653,7 +1283,7 @@ export function Classroom({
     return () => window.removeEventListener('wheel', onWheel)
   }, [applyZoom, zoom])
 
-  const canPanBoard = zoom > 100 && (!isStaff || tool === 'select')
+  const canPanBoard = zoom > 100 && (!canDraw || tool === 'select')
 
   const handleBoardPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!canPanBoard) return
@@ -715,54 +1345,222 @@ export function Classroom({
     })
   }
 
+  const selectSlide = useCallback(
+    (nextIndex: number) => {
+      const clamped = Math.max(0, Math.min(SLIDES.length - 1, nextIndex))
+      setSlideIndex(clamped)
+      if (isStaff) {
+        sendWsFrame('slide-change', { slideIndex: clamped, currentPage: clamped })
+        scheduleWhiteboardSave(strokesBySlide, clamped, true)
+      }
+    },
+    [isStaff, scheduleWhiteboardSave, sendWsFrame, strokesBySlide],
+  )
+
   const finishStroke = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drawingPointerIdRef.current !== event.pointerId) return
     drawingPointerIdRef.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    setDraftStroke((current) => {
-      if (!current) return null
-      setStrokesBySlide((prev) => ({
-        ...prev,
-        [slideIndex]: [...(prev[slideIndex] ?? []), current],
-      }))
-      setRedoBySlide((prev) => ({ ...prev, [slideIndex]: [] }))
-      return null
-    })
+    const completed = draftStroke
+    if (!completed) return
+    setDraftStroke(null)
+    const nextSlideStrokes = [...currentStrokes, completed]
+    const nextStrokesBySlide = {
+      ...strokesBySlide,
+      [slideIndex]: nextSlideStrokes,
+    }
+    setStrokesBySlide(nextStrokesBySlide)
+    setRedoBySlide((prev) => ({ ...prev, [slideIndex]: [] }))
+    sendWsFrame('whiteboard-stroke', { slideIndex, stroke: completed })
+    scheduleWhiteboardSave(nextStrokesBySlide, slideIndex)
   }
 
   const handleUndo = () => {
     if (currentStrokes.length === 0) return
     const popped = currentStrokes[currentStrokes.length - 1]
-    setStrokesBySlide((prev) => ({
-      ...prev,
-      [slideIndex]: currentStrokes.slice(0, -1),
-    }))
+    const nextSlideStrokes = currentStrokes.slice(0, -1)
+    const nextStrokesBySlide = {
+      ...strokesBySlide,
+      [slideIndex]: nextSlideStrokes,
+    }
+    setStrokesBySlide(nextStrokesBySlide)
     setRedoBySlide((prev) => ({
       ...prev,
       [slideIndex]: [...(prev[slideIndex] ?? []), popped],
     }))
+    sendWsFrame('whiteboard-stroke', { slideIndex, strokes: nextSlideStrokes })
+    scheduleWhiteboardSave(nextStrokesBySlide, slideIndex, true)
   }
 
   const handleRedo = () => {
     if (currentRedo.length === 0) return
     const restored = currentRedo[currentRedo.length - 1]
+    const nextSlideStrokes = [...currentStrokes, restored]
+    const nextStrokesBySlide = {
+      ...strokesBySlide,
+      [slideIndex]: nextSlideStrokes,
+    }
     setRedoBySlide((prev) => ({
       ...prev,
       [slideIndex]: currentRedo.slice(0, -1),
     }))
-    setStrokesBySlide((prev) => ({
-      ...prev,
-      [slideIndex]: [...(prev[slideIndex] ?? []), restored],
-    }))
+    setStrokesBySlide(nextStrokesBySlide)
+    sendWsFrame('whiteboard-stroke', { slideIndex, stroke: restored })
+    scheduleWhiteboardSave(nextStrokesBySlide, slideIndex, true)
   }
 
   const handleClearBoard = () => {
     if (currentStrokes.length === 0) return
-    setStrokesBySlide((prev) => ({ ...prev, [slideIndex]: [] }))
+    const nextStrokesBySlide = { ...strokesBySlide, [slideIndex]: [] }
+    setStrokesBySlide(nextStrokesBySlide)
     setRedoBySlide((prev) => ({ ...prev, [slideIndex]: [] }))
+    sendWsFrame('whiteboard-clear', { slideIndex })
+    scheduleWhiteboardSave(nextStrokesBySlide, slideIndex, true)
     onNotify('Đã xóa toàn bộ nét vẽ trên slide hiện tại.')
+  }
+
+  const handleToggleAllStudentDraw = async () => {
+    if (!isStaff || activeSessionId == null) return
+    const nextAllow = !allowStudentDraw
+    setAllowStudentDraw(nextAllow)
+    sendWsFrame('draw-permission', {
+      allowStudentDraw: nextAllow,
+      allowedStudentIds,
+    })
+    try {
+      await saveWhiteboardState(activeSessionId, {
+        pagesJson: JSON.stringify(strokesBySlide),
+        currentPage: slideIndex,
+        allowStudentDraw: nextAllow,
+        allowedStudentIds,
+      })
+      onNotify(
+        nextAllow
+          ? 'Đã cấp quyền viết bảng đen cho toàn bộ lớp học.'
+          : 'Đã thu hồi quyền viết bảng đen toàn lớp.',
+      )
+    } catch {
+      // Keep optimistic realtime state
+    }
+  }
+
+  const handleToggleStudentPen = async (student: SessionParticipant) => {
+    if (!isStaff || activeSessionId == null) return
+    const studentNumericId = Number(student.id)
+    const hasPen = allowedStudentIds.includes(studentNumericId)
+    const nextIds = hasPen
+      ? allowedStudentIds.filter((id) => id !== studentNumericId)
+      : [...allowedStudentIds, studentNumericId]
+    setAllowedStudentIds(nextIds)
+    sendWsFrame('draw-permission', {
+      allowStudentDraw,
+      allowedStudentIds: nextIds,
+    })
+    try {
+      await saveWhiteboardState(activeSessionId, {
+        pagesJson: JSON.stringify(strokesBySlide),
+        currentPage: slideIndex,
+        allowStudentDraw,
+        allowedStudentIds: nextIds,
+      })
+      onNotify(
+        hasPen
+          ? `Đã thu bút bảng đen của ${student.name}.`
+          : `Đã cấp bút bảng đen cho ${student.name}.`,
+      )
+    } catch {
+      // Keep optimistic state
+    }
+  }
+
+  const handleAwardTrophy = (student: SessionParticipant) => {
+    if (!isStaff) return
+    const key = String(student.id)
+    const nextTotal = (trophiesByUser[key] ?? 0) + 1
+    setTrophiesByUser((prev) => ({ ...prev, [key]: nextTotal }))
+    setTrophyBanner({ name: student.name, total: nextTotal })
+    if (trophyBannerTimerRef.current != null) {
+      window.clearTimeout(trophyBannerTimerRef.current)
+    }
+    trophyBannerTimerRef.current = window.setTimeout(() => {
+      setTrophyBanner(null)
+    }, 3200)
+    sendWsFrame('trophy-award', {
+      studentId: key,
+      studentName: student.name,
+      total: nextTotal,
+    })
+  }
+
+  const broadcastTimer = (next: {
+    visible: boolean
+    running: boolean
+    durationSec: number
+    remainingSec: number
+  }) => {
+    setClassTimer({
+      ...next,
+      endsAtMs: next.running ? Date.now() + next.remainingSec * 1000 : null,
+    })
+    sendWsFrame('toolbox-timer', next)
+  }
+
+  const handleRandomPickStudent = () => {
+    if (!isStaff) return
+    const all = sessionState?.participants ?? []
+    const students = all.filter((person) => !isParticipantStaff(person.role))
+    const pool = students.length > 0 ? students : all
+    if (pool.length === 0) {
+      onNotify('Chưa có học sinh trong lớp để gọi tên.')
+      return
+    }
+    const chosen = pool[Math.floor(Math.random() * pool.length)]
+    setRandomPicked({ name: chosen.name })
+    sendWsFrame('random-pick', { name: chosen.name })
+    setToolboxOpen(false)
+  }
+
+  const handleCloseRandomPick = () => {
+    setRandomPicked(null)
+    if (isStaff) {
+      sendWsFrame('random-pick', { name: null })
+    }
+  }
+
+  const handleStartResponder = () => {
+    if (!isStaff) return
+    setResponder({ active: true, winnerId: null, winnerName: null })
+    sendWsFrame('responder-state', { active: true, winnerId: null, winnerName: null })
+    setToolboxOpen(false)
+  }
+
+  const handleCloseResponder = () => {
+    setResponder({ active: false, winnerId: null, winnerName: null })
+    if (isStaff) {
+      sendWsFrame('responder-state', { active: false, winnerId: null, winnerName: null })
+    }
+  }
+
+  const handleStudentBuzz = () => {
+    if (!responder.active || responder.winnerName) return
+    const winnerName = user.fullName || user.email
+    setResponder({ active: true, winnerId: user.id, winnerName })
+    sendWsFrame('responder-buzz', { userId: user.id, userName: winnerName })
+  }
+
+  const handleBoardThemeChange = (nextTheme: BoardTheme, nextCourseware = showCourseware) => {
+    setBoardTheme(nextTheme)
+    setShowCourseware(nextCourseware)
+    if (nextTheme === 'white' && brushColor === '#f8fafc') {
+      setBrushColor('#141c24')
+    } else if (nextTheme !== 'white' && brushColor === '#141c24') {
+      setBrushColor('#f8fafc')
+    }
+    if (isStaff) {
+      sendWsFrame('board-theme', { boardTheme: nextTheme, showCourseware: nextCourseware })
+    }
   }
 
   const toggleFullscreen = async () => {
@@ -779,6 +1577,8 @@ export function Classroom({
 
   const handleLeave = async () => {
     leftExplicitlyRef.current = true
+    setVideoCallReady(false)
+    setVideoToken(null)
     if (activeSessionId != null && joinedSessionRef.current === activeSessionId) {
       joinedSessionRef.current = null
       try {
@@ -795,7 +1595,7 @@ export function Classroom({
     camera?: boolean
     hand?: boolean
   }) => {
-    if (activeSessionId == null || sessionState?.session.status !== 'LIVE') {
+    if (activeSessionId == null || normalizeSessionStatus(sessionState?.session.status) !== 'LIVE') {
       onNotify('Buổi học chưa diễn ra hoặc đã kết thúc.')
       return
     }
@@ -916,6 +1716,8 @@ export function Classroom({
       await endSession(activeSessionId)
       joinedSessionRef.current = null
       leftExplicitlyRef.current = true
+      setVideoCallReady(false)
+      setVideoToken(null)
       setConfirmEndOpen(false)
       onNotify('Đã kết thúc buổi học và tổng hợp điểm danh.')
       await loadSessionState(activeSessionId, true)
@@ -923,6 +1725,30 @@ export function Classroom({
       onNotify(errorMessage(err, 'Không kết thúc được buổi học.'))
     } finally {
       setEndingSession(false)
+    }
+  }
+
+  const handleToggleRecording = async () => {
+    if (!isStaff || activeSessionId == null || recordingBusy) return
+    if (!allowRecording) {
+      onNotify('Tổ chức đã tắt tính năng ghi hình (FR-ORG-11).')
+      return
+    }
+    const currentlyRecording = Boolean(sessionState?.session?.recording)
+    setRecordingBusy(true)
+    try {
+      if (currentlyRecording) {
+        await stopSessionRecording(activeSessionId)
+        onNotify('Đã dừng ghi hình buổi học.')
+      } else {
+        await startSessionRecording(activeSessionId)
+        onNotify('Đã bắt đầu ghi hình buổi học (BR-10).')
+      }
+      await loadSessionState(activeSessionId, true)
+    } catch (err) {
+      onNotify(errorMessage(err, 'Không thể thay đổi trạng thái ghi hình.'))
+    } finally {
+      setRecordingBusy(false)
     }
   }
 
@@ -953,7 +1779,7 @@ export function Classroom({
     try {
       await startSession(scheduleItem.id, false)
       onNotify(`Đã bắt đầu buổi học “${scheduleItem.title}”.`)
-      setActiveSessionId(scheduleItem.id)
+      setPickedSessionId(scheduleItem.id)
     } catch (err) {
       onNotify(errorMessage(err, 'Không bắt đầu được buổi học.'))
     }
@@ -970,7 +1796,8 @@ export function Classroom({
   )
 
   const session = sessionState?.session ?? null
-  const isLive = session?.status === 'LIVE'
+  const normalizedSessionStatus = normalizeSessionStatus(session?.status)
+  const isLive = normalizedSessionStatus === 'LIVE'
   const activePoll = sessionState?.poll ?? null
   const messages = sessionState?.messages ?? []
   const capacity = classItem?.capacity ?? null
@@ -1024,9 +1851,9 @@ export function Classroom({
                 : 'Chọn một buổi học từ lịch tuần bên dưới hoặc quay lại trang Lịch dạy để bắt đầu buổi học mới.'}
             </p>
 
-            {!discovering && availableSchedule.length > 0 && (
+            {!discovering && (availableSchedule?.length ?? 0) > 0 && (
               <div className="classroom-session-picker">
-                {availableSchedule
+                {(availableSchedule ?? [])
                   .filter((item) => item.status !== 'cancelled')
                   .slice(0, 5)
                   .map((item) => (
@@ -1041,7 +1868,7 @@ export function Classroom({
                         <button
                           type="button"
                           className="classroom-session-enter"
-                          onClick={() => setActiveSessionId(item.id)}
+                          onClick={() => setPickedSessionId(item.id)}
                         >
                           Vào lớp
                         </button>
@@ -1057,7 +1884,7 @@ export function Classroom({
                         <button
                           type="button"
                           className="classroom-session-secondary"
-                          onClick={() => setActiveSessionId(item.id)}
+                          onClick={() => setPickedSessionId(item.id)}
                         >
                           Xem phòng
                         </button>
@@ -1078,7 +1905,7 @@ export function Classroom({
 
   return (
     <div
-      className={`classroom ${isStaff ? 'is-staff' : 'is-student'} ${presenting ? 'is-presenting' : ''}`}
+      className={`classroom classin-studio board-theme-${boardTheme} ${isStaff ? 'is-staff' : 'is-student'} ${presenting ? 'is-presenting' : ''}`}
       ref={classroomRef}
     >
       <header className="classroom-top">
@@ -1099,21 +1926,21 @@ export function Classroom({
               </span>
               <Badge
                 tone={
-                  session?.status === 'LIVE'
+                  normalizedSessionStatus === 'LIVE'
                     ? 'live'
-                    : session?.status === 'ENDED'
+                    : normalizedSessionStatus === 'ENDED'
                       ? 'done'
-                      : session?.status === 'CANCELLED'
+                      : normalizedSessionStatus === 'CANCELLED'
                         ? 'closed'
                         : 'upcoming'
                 }
                 dot
               >
-                {session?.status === 'LIVE'
+                {normalizedSessionStatus === 'LIVE'
                   ? 'Đang học'
-                  : session?.status === 'ENDED'
+                  : normalizedSessionStatus === 'ENDED'
                     ? 'Đã kết thúc'
-                    : session?.status === 'CANCELLED'
+                    : normalizedSessionStatus === 'CANCELLED'
                       ? 'Đã hủy'
                       : 'Sắp diễn ra'}
               </Badge>
@@ -1128,7 +1955,14 @@ export function Classroom({
         <div className="classroom-top-meta">
           <span className="class-timer">{formatTimer(elapsed)}</span>
           <span className="class-network">
-            <Icon name="wifi" size={14}  /> {joined ? 'Đã kết nối' : isLive ? 'Đang kết nối' : 'Chế độ xem'}
+            <Icon name="wifi" size={14}  />{' '}
+            {wsConnected
+              ? 'Realtime'
+              : joined
+                ? 'Đã kết nối'
+                : isLive
+                  ? 'Đang kết nối'
+                  : 'Chế độ xem'}
           </span>
           {session?.recording && (
             <span
@@ -1193,9 +2027,9 @@ export function Classroom({
       )}
 
       <div className="classroom-body">
-        {isStaff && (
-          <aside className="tool-rail" aria-label="Công cụ bảng trắng">
-            <span className="tool-rail-label">Bảng</span>
+        {canDraw && (
+          <aside className="tool-rail" aria-label="Công cụ bảng đen ClassIn">
+            <span className="tool-rail-label">{isStaff ? 'Bảng' : 'Bút'}</span>
             {BOARD_TOOLS.map((item) => (
               <button
                 type="button"
@@ -1262,15 +2096,242 @@ export function Classroom({
         )}
 
         <main className="stage">
-          <div className="stage-toolbar">
-            <div className="stage-lesson">
-              <span className="stage-lesson-mark">∑</span>
-              <span>
-                <small>{classItem?.subject ?? 'Bảng trắng tương tác'}</small>
-                <strong>{slide.title}</strong>
+          <div className="classin-podium-bar" aria-label="Bục giảng và dải camera học sinh ClassIn">
+            <div className="podium-card podium-teacher">
+              <span className="podium-avatar podium-avatar-teacher">
+                {initialsOf(teacherTileName)}
+              </span>
+              <div className="podium-meta">
+                <strong>{shortNameOf(teacherTileName)}</strong>
+                <small>
+                  <span className="podium-role-tag">Bục giảng</span>
+                  {teacherTileCameraOn ? ' • Cam bật' : ' • Cam tắt'}
+                </small>
+              </div>
+              <span className={`podium-mic ${teacherTileMicOn ? 'is-on' : 'is-off'}`}>
+                <Icon name={teacherTileMicOn ? 'mic' : 'mic_off'} size={13} />
               </span>
             </div>
+
+            <div className="podium-students-scroll">
+              {studentParticipants.length === 0 ? (
+                <div className="podium-empty-slot">
+                  <Icon name="person_add" size={14} />
+                  <span>Đang chờ học sinh vào lớp ({studentParticipants.length})</span>
+                </div>
+              ) : (
+                studentParticipants.map((student, idx) => {
+                  const trophyCount = trophiesByUser[String(student.id)] ?? 0
+                  const hasPen =
+                    allowStudentDraw || allowedStudentIds.includes(Number(student.id))
+                  return (
+                    <div
+                      key={student.id}
+                      className={`podium-card podium-student ${student.hand ? 'is-hand-up' : ''} ${hasPen ? 'has-pen' : ''}`}
+                    >
+                      <span
+                        className={`podium-avatar ${AVATAR_TONES[idx % AVATAR_TONES.length]}`}
+                      >
+                        {initialsOf(student.name)}
+                      </span>
+                      <div className="podium-meta">
+                        <strong>
+                          {shortNameOf(student.name)}
+                          {Number(student.id) === user.id ? ' (Bạn)' : ''}
+                        </strong>
+                        <small className="podium-badges">
+                          <span className="podium-trophy" title="Số cúp thưởng trong buổi học">
+                            🏆 {trophyCount}
+                          </span>
+                          {hasPen && (
+                            <span className="podium-pen-tag" title="Đã được cấp bút bảng đen">
+                              ✏️ Bút
+                            </span>
+                          )}
+                          {student.hand && (
+                            <span className="podium-hand-tag" title="Đang giơ tay">
+                              ✋
+                            </span>
+                          )}
+                        </small>
+                      </div>
+                      {isStaff ? (
+                        <div className="podium-actions">
+                          <button
+                            type="button"
+                            className="podium-action-btn is-trophy"
+                            onClick={() => handleAwardTrophy(student)}
+                            title={`Tặng cúp thưởng cho ${student.name}`}
+                          >
+                            🏆
+                          </button>
+                          <button
+                            type="button"
+                            className={`podium-action-btn ${hasPen ? 'is-active' : ''}`}
+                            onClick={() => void handleToggleStudentPen(student)}
+                            title={
+                              hasPen
+                                ? `Thu bút bảng đen của ${student.name}`
+                                : `Cấp bút bảng đen cho ${student.name}`
+                            }
+                          >
+                            <Icon name="edit" size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className={`podium-mic ${student.mic ? 'is-on' : 'is-off'}`}>
+                          <Icon name={student.mic ? 'mic' : 'mic_off'} size={12} />
+                        </span>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </div>
+
+          <div className="stage-toolbar">
+            <div className="stage-lesson">
+              <span className="stage-lesson-mark">C</span>
+              <span>
+                <small>{classItem?.subject ?? 'Bảng đen tương tác ClassIn'}</small>
+                <strong>{showCourseware ? slide.title : 'Bảng đen viết phấn tự do'}</strong>
+              </span>
+              {!isStaff && canDraw && (
+                <span className="classin-pen-granted-pill">
+                  <Icon name="edit" size={12} /> Đã được cấp bút bảng đen
+                </span>
+              )}
+            </div>
             <div className="stage-toolbar-right">
+              <div className="classin-board-switcher" role="group" aria-label="Nền bảng học">
+                <button
+                  type="button"
+                  className={`board-theme-pill ${boardTheme === 'chalkboard' ? 'is-active' : ''}`}
+                  onClick={() => handleBoardThemeChange('chalkboard')}
+                  title="Bảng đen xanh ClassIn"
+                >
+                  Bảng xanh
+                </button>
+                <button
+                  type="button"
+                  className={`board-theme-pill ${boardTheme === 'slate' ? 'is-active' : ''}`}
+                  onClick={() => handleBoardThemeChange('slate')}
+                  title="Bảng tối Slate"
+                >
+                  Bảng tối
+                </button>
+                <button
+                  type="button"
+                  className={`board-theme-pill ${boardTheme === 'white' ? 'is-active' : ''}`}
+                  onClick={() => handleBoardThemeChange('white')}
+                  title="Bảng trắng"
+                >
+                  Bảng trắng
+                </button>
+              </div>
+              <button
+                type="button"
+                className={`stage-small-button ${videoViewMode === 'gallery' ? 'is-active' : ''}`}
+                onClick={() =>
+                  setVideoViewMode((prev) => (prev === 'gallery' ? 'dock' : 'gallery'))
+                }
+                disabled={!videoCallReady || !isLive}
+                title="Chuyển giữa Bảng đen ClassIn và Lưới Video kiểu Zoom"
+              >
+                <Icon name={videoViewMode === 'gallery' ? 'draw' : 'grid_view'} size={14} />
+                {videoViewMode === 'gallery' ? 'Về Bảng đen' : 'Lưới Zoom'}
+              </button>
+              <button
+                type="button"
+                className={`stage-small-button ${!showCourseware ? 'is-active' : ''}`}
+                onClick={() => handleBoardThemeChange(boardTheme, !showCourseware)}
+                title="Chuyển giữa Slide bài giảng và Bảng đen trống để viết phấn"
+              >
+                <Icon name={showCourseware ? 'sticky_note_2' : 'slideshow'} size={14} />
+                {showCourseware ? 'Bảng trống' : 'Hiện Slide'}
+              </button>
+              {isStaff && (
+                <div className="classin-toolbox-wrap">
+                  <button
+                    type="button"
+                    className={`stage-small-button classin-toolbox-btn ${toolboxOpen ? 'is-active' : ''}`}
+                    onClick={() => setToolboxOpen((prev) => !prev)}
+                  >
+                    <Icon name="construction" size={14} /> Công cụ ClassIn
+                  </button>
+                  {toolboxOpen && (
+                    <div className="classin-toolbox-menu" role="menu" aria-label="Hộp công cụ giảng dạy ClassIn">
+                      <div className="classin-toolbox-title">Hộp công cụ giảng dạy</div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          broadcastTimer({
+                            visible: true,
+                            running: true,
+                            durationSec: 180,
+                            remainingSec: 180,
+                          })
+                          setToolboxOpen(false)
+                        }}
+                      >
+                        <Icon name="timer" size={16} />
+                        <span>
+                          <strong>Đồng hồ đếm ngược</strong>
+                          <small>Mở đồng hồ 3 phút trên bảng cho cả lớp</small>
+                        </span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={handleRandomPickStudent}>
+                        <Icon name="casino" size={16} />
+                        <span>
+                          <strong>Gọi tên ngẫu nhiên</strong>
+                          <small>Quay chọn ngẫu nhiên 1 học sinh lên bảng</small>
+                        </span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={handleStartResponder}>
+                        <Icon name="notifications_active" size={16} />
+                        <span>
+                          <strong>Chuông giành quyền trả lời</strong>
+                          <small>Ai bấm chuông nhanh nhất sẽ được chọn</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          void handleToggleAllStudentDraw()
+                          setToolboxOpen(false)
+                        }}
+                      >
+                        <Icon name="draw" size={16} />
+                        <span>
+                          <strong>
+                            {allowStudentDraw ? 'Thu bút toàn lớp' : 'Cấp bút bảng đen cả lớp'}
+                          </strong>
+                          <small>Cho phép mọi học sinh cùng viết lên bảng đen</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setSideTab('tasks')
+                          setSideOpen(true)
+                          setPollFormOpen(true)
+                          setToolboxOpen(false)
+                        }}
+                      >
+                        <Icon name="quiz" size={16} />
+                        <span>
+                          <strong>Trắc nghiệm nhanh (Poll)</strong>
+                          <small>Phát câu hỏi A/B/C/D thống kê tức thời</small>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="board-zoom-controls" aria-label="Thu phóng bảng trắng">
                 <button
                   type="button"
@@ -1324,7 +2385,7 @@ export function Classroom({
                         role="menuitem"
                         className={index === slideIndex ? 'is-active' : ''}
                         onClick={() => {
-                          setSlideIndex(index)
+                          selectSlide(index)
                           setSlideMenuOpen(false)
                         }}
                       >
@@ -1347,9 +2408,275 @@ export function Classroom({
           </div>
 
           <div className="board-wrap" ref={boardWrapRef}>
+            {trophyBanner && (
+              <div className="classin-trophy-toast" role="status">
+                <span className="trophy-toast-cup">🏆</span>
+                <div>
+                  <strong>Chúc mừng {trophyBanner.name}!</strong>
+                  <small>Vừa nhận được Cúp thưởng ClassIn • Tổng {trophyBanner.total} cúp</small>
+                </div>
+              </div>
+            )}
+
+            {classTimer.visible && (
+              <div className={`classin-timer-widget ${timerRemainingSec === 0 ? 'is-done' : ''}`}>
+                <div className="classin-timer-head">
+                  <span>⏱️ Đếm ngược lớp học</span>
+                  {isStaff && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        broadcastTimer({
+                          visible: false,
+                          running: false,
+                          durationSec: classTimer.durationSec,
+                          remainingSec: classTimer.durationSec,
+                        })
+                      }
+                      aria-label="Đóng đồng hồ"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                <div className="classin-timer-clock">{formatTimer(timerRemainingSec)}</div>
+                {isStaff && (
+                  <div className="classin-timer-actions">
+                    {[60, 180, 300].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() =>
+                          broadcastTimer({
+                            visible: true,
+                            running: true,
+                            durationSec: sec,
+                            remainingSec: sec,
+                          })
+                        }
+                      >
+                        {sec / 60}p
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="is-primary"
+                      onClick={() =>
+                        broadcastTimer({
+                          visible: true,
+                          running: !classTimer.running,
+                          durationSec: classTimer.durationSec,
+                          remainingSec: timerRemainingSec > 0 ? timerRemainingSec : classTimer.durationSec,
+                        })
+                      }
+                    >
+                      {classTimer.running ? 'Tạm dừng' : 'Tiếp tục'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {randomPicked && (
+              <div className="classin-overlay-card" role="dialog" aria-label="Học sinh được chọn ngẫu nhiên">
+                <span className="overlay-kicker">🎲 Vòng quay gọi tên ClassIn</span>
+                <strong>{randomPicked.name}</strong>
+                <p>Mời lên bảng phát biểu / tương tác!</p>
+                {isStaff && (
+                  <div className="overlay-actions">
+                    <button type="button" onClick={handleRandomPickStudent}>
+                      Quay tiếp
+                    </button>
+                    <button type="button" className="is-ghost" onClick={handleCloseRandomPick}>
+                      Đóng
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {responder.active && (
+              <div className="classin-overlay-card is-responder" role="dialog" aria-label="Chuông giành quyền trả lời">
+                <span className="overlay-kicker">🔔 Chuông giành quyền trả lời nhanh</span>
+                {responder.winnerName ? (
+                  <>
+                    <strong>⚡ {responder.winnerName}</strong>
+                    <p>Đã bấm chuông nhanh nhất và giành quyền trả lời!</p>
+                  </>
+                ) : isStaff ? (
+                  <>
+                    <strong>Đang mở chuông...</strong>
+                    <p>Đang chờ học sinh bấm chuông nhanh nhất.</p>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="classin-buzz-btn"
+                    onClick={handleStudentBuzz}
+                  >
+                    🔔 BẤM CHUÔNG TRẢ LỜI NGAY!
+                  </button>
+                )}
+                {isStaff && (
+                  <div className="overlay-actions">
+                    <button type="button" onClick={handleStartResponder}>
+                      Đặt lại chuông
+                    </button>
+                    <button type="button" className="is-ghost" onClick={handleCloseResponder}>
+                      Kết thúc
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {videoCallReady && isLive && channelName && videoToken && appId && (
+              <Suspense
+                fallback={
+                  <div className="stage-video-tile">
+                    <div className="teacher-video">
+                      <div className="video-off">
+                        <span>Đang tải video...</span>
+                      </div>
+                    </div>
+                  </div>
+                }
+              >
+                <VideoConference
+                  sessionId={String(activeSessionId)}
+                  user={user}
+                  channelName={channelName}
+                  token={videoToken}
+                  appId={appId}
+                  isVideoCallReady={videoCallReady}
+                  micOn={micOn}
+                  cameraOn={cameraOn}
+                  viewMode={videoViewMode}
+                  screenShareRequested={sharing}
+                  isStaff={isStaff}
+                  participants={participants}
+                  screenAnnotations={screenAnnotations}
+                  canUndoAnnotation={screenPast.length > 0 || screenAnnotations.length > 0}
+                  canRedoAnnotation={screenFuture.length > 0}
+                  isReplayingAnnotation={screenReplaying}
+                  remoteScreenSharerUid={remoteScreenSharerUid}
+                  remoteLaser={remoteLaser}
+                  onScreenAnnotationAdd={(stroke) => {
+                    stopScreenReplay(false)
+                    setScreenPast((past) => [...past, screenAnnotations])
+                    setScreenFuture([])
+                    setScreenAnnotations((prev) => [...prev, stroke])
+                    sendWsFrame('screen-annotate', { kind: 'stroke', stroke })
+                  }}
+                  onScreenAnnotationUndo={() => {
+                    stopScreenReplay(false)
+                    if (screenPast.length > 0) {
+                      const prevSnap = screenPast[screenPast.length - 1]
+                      setScreenPast((past) => past.slice(0, -1))
+                      setScreenFuture((fut) => [screenAnnotations, ...fut])
+                      setScreenAnnotations(prevSnap)
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: prevSnap })
+                    } else if (screenAnnotations.length > 0) {
+                      const prevSnap = screenAnnotations.slice(0, -1)
+                      setScreenFuture((fut) => [screenAnnotations, ...fut])
+                      setScreenAnnotations(prevSnap)
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: prevSnap })
+                    }
+                  }}
+                  onScreenAnnotationRedo={() => {
+                    stopScreenReplay(false)
+                    if (screenFuture.length === 0) return
+                    const nextSnap = screenFuture[0]
+                    setScreenFuture((fut) => fut.slice(1))
+                    setScreenPast((past) => [...past, screenAnnotations])
+                    setScreenAnnotations(nextSnap)
+                    sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: nextSnap })
+                  }}
+                  onScreenAnnotationReplay={() => {
+                    if (screenReplaying) {
+                      const restored = stopScreenReplay(true)
+                      if (restored) {
+                        sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: restored })
+                      }
+                      return
+                    }
+                    const full =
+                      screenAnnotations.length > 0
+                        ? screenAnnotations
+                        : screenFuture.length > 0
+                          ? screenFuture[screenFuture.length - 1]
+                          : []
+                    if (full.length === 0) return
+                    screenReplayTargetRef.current = full
+                    setScreenReplaying(true)
+                    setScreenAnnotations([])
+                    sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: [] })
+                    let step = 0
+                    screenReplayTimerRef.current = window.setInterval(() => {
+                      step += 1
+                      const slice = full.slice(0, step)
+                      setScreenAnnotations(slice)
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: slice })
+                      if (step >= full.length) {
+                        if (screenReplayTimerRef.current != null) {
+                          window.clearInterval(screenReplayTimerRef.current)
+                          screenReplayTimerRef.current = null
+                        }
+                        setScreenReplaying(false)
+                      }
+                    }, 340)
+                  }}
+                  onScreenAnnotationClear={() => {
+                    stopScreenReplay(false)
+                    if (screenAnnotations.length > 0) {
+                      setScreenPast((past) => [...past, screenAnnotations])
+                      setScreenFuture([])
+                    }
+                    setScreenAnnotations([])
+                    sendWsFrame('screen-annotate-clear', { action: 'clear' })
+                  }}
+                  onScreenLaserMove={(point: NormalizedPoint, color: string) => {
+                    sendWsFrame('screen-annotate', {
+                      kind: 'laser',
+                      point,
+                      color,
+                      authorName: user.fullName,
+                    })
+                  }}
+                  onRemoteControl={(event: RemoteControlEvent, targetUserId: string) => {
+                    const numericTarget = Number(targetUserId)
+                    sendWsFrame(
+                      'remote-control',
+                      event,
+                      Number.isFinite(numericTarget) ? numericTarget : undefined,
+                    )
+                  }}
+                  onMicChange={(next) => void syncAttendanceToggle({ mic: next })}
+                  onCameraChange={(next) => void syncAttendanceToggle({ camera: next })}
+                  onScreenShareChange={(next) => {
+                    setSharing(next)
+                    if (!next) {
+                      stopScreenReplay(false)
+                      setScreenAnnotations([])
+                      setScreenPast([])
+                      setScreenFuture([])
+                      setRemoteLaser(null)
+                      closeDesktopHelper()
+                    } else {
+                      openDesktopHelper()
+                    }
+                    sendWsFrame('screen-share-state', { active: next, userId: user.id })
+                  }}
+                  onOpenDesktopPen={openDesktopHelper}
+                  onCloseDesktopPen={closeDesktopHelper}
+                  onViewModeChange={(mode) => setVideoViewMode(mode)}
+                  onTokenRefresh={handleRefreshVideoToken}
+                  onError={(msg) => onNotify(msg)}
+                />
+              </Suspense>
+            )}
             <div
               ref={boardCanvasRef}
-              className={`board-canvas tool-${isStaff ? tool : 'select'}`}
+              className={`board-canvas surface-${boardTheme} ${!showCourseware ? 'is-free-board' : ''} tool-${canDraw ? tool : 'select'}`}
               style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})` }}
               tabIndex={0}
               role="region"
@@ -1361,11 +2688,11 @@ export function Classroom({
               onKeyDown={(event) => {
                 if (event.key === 'ArrowRight') {
                   event.preventDefault()
-                  setSlideIndex((value) => Math.min(value + 1, SLIDES.length - 1))
+                  selectSlide(slideIndex + 1)
                 }
                 if (event.key === 'ArrowLeft') {
                   event.preventDefault()
-                  setSlideIndex((value) => Math.max(value - 1, 0))
+                  selectSlide(slideIndex - 1)
                 }
                 if (event.key === '+' || event.key === '=') {
                   event.preventDefault()
@@ -1382,6 +2709,8 @@ export function Classroom({
               }}
             >
               <div className="board-grid" />
+              {showCourseware ? (
+              <>
               <div className="board-slide">
                 <div className="slide-header">
                   <span className="slide-kicker">{slide.kicker}</span>
@@ -1476,36 +2805,44 @@ export function Classroom({
                 <span>{slide.sticky}</span>
                 <strong>{slide.stickyText}</strong>
               </div>
+              </>
+              ) : (
+                <div className="classin-freeboard-watermark" aria-hidden="true">
+                  <span>ClassIn Interactive Blackboard • Viết phấn trực tiếp</span>
+                </div>
+              )}
 
               <canvas
                 ref={canvasRef}
-                className={`board-draw-layer ${!isStaff || tool === 'select' ? 'is-passthrough' : ''}`}
-                onPointerDown={isStaff ? handleCanvasPointerDown : undefined}
-                onPointerMove={isStaff ? handleCanvasPointerMove : undefined}
-                onPointerUp={isStaff ? finishStroke : undefined}
-                onPointerCancel={isStaff ? finishStroke : undefined}
-                aria-label="Lớp vẽ bảng trắng tương tác"
+                className={`board-draw-layer ${!canDraw || tool === 'select' ? 'is-passthrough' : ''}`}
+                onPointerDown={canDraw ? handleCanvasPointerDown : undefined}
+                onPointerMove={canDraw ? handleCanvasPointerMove : undefined}
+                onPointerUp={canDraw ? finishStroke : undefined}
+                onPointerCancel={canDraw ? finishStroke : undefined}
+                aria-label="Lớp vẽ bảng đen tương tác ClassIn"
               />
             </div>
 
-            <div className="stage-video-tile">
-              <div className={`teacher-video ${teacherTileCameraOn ? 'is-on' : ''}`}>
-                {teacherTileCameraOn ? (
-                  <div className="video-placeholder">
-                    <span className="video-avatar">{initialsOf(teacherTileName)}</span>
-                    <span className="video-name">{teacherTileName}</span>
-                  </div>
-                ) : (
-                  <div className="video-off">
-                    <Avatar name={teacherTileName} size="lg" />
-                    <span>Camera đang tắt</span>
-                  </div>
-                )}
-                <span className="video-mic">
-                  {teacherTileMicOn ? <Icon name="mic" size={13}  /> : <Icon name="mic_off" size={13}  />}
-                </span>
+            {!(videoCallReady && isLive && channelName && videoToken && appId) && (
+              <div className="stage-video-tile">
+                <div className={`teacher-video ${teacherTileCameraOn ? 'is-on' : ''}`}>
+                  {teacherTileCameraOn ? (
+                    <div className="video-placeholder">
+                      <span className="video-avatar">{initialsOf(teacherTileName)}</span>
+                      <span className="video-name">{teacherTileName}</span>
+                    </div>
+                  ) : (
+                    <div className="video-off">
+                      <Avatar name={teacherTileName} size="lg" />
+                      <span>Camera đang tắt</span>
+                    </div>
+                  )}
+                  <span className="video-mic">
+                    {teacherTileMicOn ? <Icon name="mic" size={13}  /> : <Icon name="mic_off" size={13}  />}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="stage-students">
               <span className="stage-students-label">
@@ -1567,25 +2904,36 @@ export function Classroom({
               >
                 {cameraOn ? <Icon name="videocam" size={19}  /> : <Icon name="videocam_off" size={19}  />}
               </button>
-              {isStaff && (
-                <button
-                  type="button"
-                  className={`control-button ${sharing ? 'is-active' : ''}`}
-                  onClick={() => {
-                    const next = !sharing
-                    setSharing(next)
-                    onNotify(
-                      next
-                        ? 'Đang bật chế độ trình chiếu bảng trắng cho lớp.'
-                        : 'Đã dừng chia sẻ màn hình.',
-                    )
-                  }}
-                  aria-label="Chia sẻ màn hình"
-                  title="Chia sẻ màn hình"
-                >
-                  <Icon name="present_to_all" size={19}  />
-                </button>
-              )}
+              <button
+                type="button"
+                className={`control-button ${sharing ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (!videoCallReady || !isLive) {
+                    onNotify('Cần vào buổi học LIVE có kết nối video để chia sẻ màn hình.')
+                    return
+                  }
+                  const next = !sharing
+                  setSharing(next)
+                  onNotify(
+                    next
+                      ? 'Đang yêu cầu chia sẻ màn hình qua EduZoom...'
+                      : 'Đã dừng chia sẻ màn hình.',
+                  )
+                }}
+                disabled={!isLive}
+                aria-label={sharing ? 'Dừng chia sẻ màn hình' : 'Chia sẻ màn hình'}
+                title={
+                  isStaff
+                    ? sharing
+                      ? 'Dừng chia sẻ màn hình'
+                      : 'Chia sẻ màn hình'
+                    : sharing
+                      ? 'Dừng chia sẻ bài làm'
+                      : 'Chia sẻ màn hình bài làm để giáo viên chữa'
+                }
+              >
+                <Icon name={sharing ? 'stop_screen_share' : 'present_to_all'} size={19}  />
+              </button>
             </div>
 
             <div className="controls-center">
@@ -1655,6 +3003,30 @@ export function Classroom({
             </div>
 
             <div className="controls-right">
+              {isStaff && isLive && (
+                <button
+                  type="button"
+                  className={`control-button control-pill-button recording-toggle-button ${session?.recording ? 'is-recording' : ''}`}
+                  onClick={() => void handleToggleRecording()}
+                  disabled={recordingBusy || !allowRecording}
+                  title={
+                    !allowRecording
+                      ? 'Tổ chức đã tắt tính năng ghi hình (FR-ORG-11)'
+                      : session?.recording
+                        ? 'Dừng ghi hình buổi học'
+                        : 'Bắt đầu ghi hình buổi học (cần đồng thuận BR-10)'
+                  }
+                >
+                  <Icon name={session?.recording ? 'stop_circle' : 'radio_button_checked'} size={17} />
+                  <span>
+                    {recordingBusy
+                      ? 'Đang xử lý...'
+                      : session?.recording
+                        ? 'Dừng ghi hình'
+                        : 'Ghi hình'}
+                  </span>
+                </button>
+              )}
               {isStaff && isLive && (
                 <button
                   type="button"
@@ -1763,6 +3135,9 @@ export function Classroom({
                         studentParticipants.map((person) => {
                           const normalizedStatus = normalizeAttendanceStatus(person.attendanceStatus)
                           const isMarking = markingUserId === Number(person.id)
+                          const studentTrophies = trophiesByUser[String(person.id)] ?? 0
+                          const studentHasPen =
+                            allowStudentDraw || allowedStudentIds.includes(Number(person.id))
                           return (
                             <div className="participant participant-student" key={person.id}>
                               <Avatar name={person.name} size="sm" />
@@ -1770,11 +3145,13 @@ export function Classroom({
                                 <strong>
                                   {person.name}
                                   {Number(person.id) === user.id ? ' (Bạn)' : ''}
+                                  {studentTrophies > 0 ? ` • 🏆${studentTrophies}` : ''}
                                 </strong>
                                 <small>
                                   {person.hand
                                     ? 'Đang giơ tay • '
                                     : ''}
+                                  {studentHasPen ? '✏️ Có bút bảng • ' : ''}
                                   {attendanceStatusLabel(normalizedStatus)}
                                   {person.durationMinutes > 0
                                     ? ` • ${person.durationMinutes}p`
@@ -1785,6 +3162,26 @@ export function Classroom({
                                 <span className="participant-hand" title="Đang giơ tay">
                                   <Icon name="back_hand" size={13}  />
                                 </span>
+                              )}
+                              {isStaff && (
+                                <div className="participant-classin-tools">
+                                  <button
+                                    type="button"
+                                    className="participant-mini-btn"
+                                    onClick={() => handleAwardTrophy(person)}
+                                    title={`Tặng cúp cho ${person.name}`}
+                                  >
+                                    🏆
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`participant-mini-btn ${studentHasPen ? 'is-active' : ''}`}
+                                    onClick={() => void handleToggleStudentPen(person)}
+                                    title={studentHasPen ? 'Thu bút bảng đen' : 'Cấp bút bảng đen'}
+                                  >
+                                    ✏️
+                                  </button>
+                                </div>
                               )}
                               {isStaff ? (
                                 <select

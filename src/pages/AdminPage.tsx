@@ -5,6 +5,8 @@ import { Avatar, Badge, Progress } from '../components/ui'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import {
   ApiError,
+  checkoutSubscription,
+  confirmSandboxPayment,
   createOrganizationCourse,
   createOrganizationMember,
   exportAuditLogsCsv,
@@ -12,8 +14,11 @@ import {
   fetchClassAttendanceReport,
   fetchOrgConsents,
   fetchMyOrganizations,
+  fetchOrgPayments,
+  fetchOrgSubscription,
   fetchOrganizationCourses,
   fetchOrganizationMembers,
+  fetchPlans,
   submitConsent,
   updateOrganizationCourse,
   updateOrganizationMemberStatus,
@@ -32,9 +37,12 @@ import type {
   CreateCourseInput,
   CreateMemberInput,
   OrganizationItem,
+  PaymentItem,
+  PlanItem,
+  SubscriptionStatusDto,
 } from '../types'
 
-type AdminTab = 'overview' | 'members' | 'courses' | 'settings' | 'consents' | 'audit'
+type AdminTab = 'overview' | 'members' | 'courses' | 'settings' | 'consents' | 'billing' | 'audit'
 type MemberFilter = 'all' | AdminMemberStatus
 type CourseFilter = 'all' | AdminCourse['status']
 
@@ -44,7 +52,6 @@ const memberRoles: { value: Exclude<AdminMemberRole, 'ADMIN'>; label: string }[]
   { value: 'TEACHER', label: 'Giáo viên' },
   { value: 'ASSISTANT', label: 'Trợ giảng' },
   { value: 'STUDENT', label: 'Học sinh' },
-  { value: 'PARENT', label: 'Phụ huynh' },
 ]
 
 function normalize(value: string): string {
@@ -219,21 +226,34 @@ function AddMemberModal({
   onClose: () => void
   onSubmit: (input: CreateMemberInput) => Promise<void>
 }) {
+  if (!open) return null
+  return (
+    <AddMemberModalContent
+      organizationName={organizationName}
+      busy={busy}
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+}
+
+function AddMemberModalContent({
+  organizationName,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  organizationName: string
+  busy: boolean
+  onClose: () => void
+  onSubmit: (input: CreateMemberInput) => Promise<void>
+}) {
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState<Exclude<AdminMemberRole, 'ADMIN'>>('STUDENT')
   const [formError, setFormError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (!open) return
-    setEmail('')
-    setFullName('')
-    setRole('STUDENT')
-    setFormError(null)
-  }, [open])
-
-  const dialogRef = useModal(open, onClose)
-  if (!open) return null
+  const dialogRef = useModal(true, onClose)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -336,21 +356,34 @@ function CreateCourseModal({
   onClose: () => void
   onSubmit: (input: CreateCourseInput) => Promise<void>
 }) {
+  if (!open) return null
+  return (
+    <CreateCourseModalContent
+      organizationName={organizationName}
+      busy={busy}
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+}
+
+function CreateCourseModalContent({
+  organizationName,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  organizationName: string
+  busy: boolean
+  onClose: () => void
+  onSubmit: (input: CreateCourseInput) => Promise<void>
+}) {
   const [name, setName] = useState('')
   const [subject, setSubject] = useState('')
   const [grade, setGrade] = useState('')
   const [description, setDescription] = useState('')
 
-  useEffect(() => {
-    if (!open) return
-    setName('')
-    setSubject('')
-    setGrade('')
-    setDescription('')
-  }, [open])
-
-  const dialogRef = useModal(open, onClose)
-  if (!open) return null
+  const dialogRef = useModal(true, onClose)
 
   return (
     <div className="modal-overlay" onClick={onClose} role="presentation">
@@ -502,12 +535,31 @@ function ClassAttendanceReportModal({
   onClose: () => void
   onNotify: (message: string) => void
 }) {
-  const open = Boolean(classItem)
-  const dialogRef = useModal(open, onClose)
+  if (!classItem) return null
+  return (
+    <ClassAttendanceReportModalContent
+      key={classItem.id}
+      classItem={classItem}
+      onClose={onClose}
+      onNotify={onNotify}
+    />
+  )
+}
+
+function ClassAttendanceReportModalContent({
+  classItem,
+  onClose,
+  onNotify,
+}: {
+  classItem: ClassItem
+  onClose: () => void
+  onNotify: (message: string) => void
+}) {
+  const dialogRef = useModal(true, onClose)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [report, setReport] = useState<ClassAttendanceReport | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [reportError, setReportError] = useState<string | null>(null)
 
   const loadReport = useCallback(
@@ -531,14 +583,14 @@ function ClassAttendanceReportModal({
   )
 
   useEffect(() => {
-    if (!classItem) return
-    setFrom('')
-    setTo('')
-    setReport(null)
-    void loadReport(classItem.id)
-  }, [classItem, loadReport])
-
-  if (!classItem) return null
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) return loadReport(classItem.id)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [classItem.id, loadReport])
 
   const students = report?.students ?? []
   const avgRate =
@@ -762,13 +814,10 @@ export function AdminPage({
   orgAdminOnly?: boolean
 }) {
   const [tab, setTab] = useState<AdminTab>('overview')
-  const [orgList, setOrgList] = useState<OrganizationItem[]>(organizations)
+  const [freshOrgs, setFreshOrgs] = useState<OrganizationItem[] | null>(null)
+  const orgList = freshOrgs ?? organizations
   const [organizationId, setOrganizationId] = useState<number | null>(organizations[0]?.id ?? null)
   const [reportClass, setReportClass] = useState<ClassItem | null>(null)
-
-  useEffect(() => {
-    setOrgList(organizations)
-  }, [organizations])
   const [members, setMembers] = useState<AdminMember[]>([])
   const [courses, setCourses] = useState<AdminCourse[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([])
@@ -815,6 +864,13 @@ export function AdminPage({
   const [consentBusy, setConsentBusy] = useState(false)
   const [revokingConsentId, setRevokingConsentId] = useState<number | null>(null)
 
+  // Tab Gói dịch vụ & thanh toán (FR-BIL-*) — hiện chạy cổng sandbox, thanh toán thật chờ cấu hình cổng.
+  const [billingPlans, setBillingPlans] = useState<PlanItem[]>([])
+  const [billingSubscription, setBillingSubscription] = useState<SubscriptionStatusDto | null>(null)
+  const [billingPayments, setBillingPayments] = useState<PaymentItem[]>([])
+  const [billingLoading, setBillingLoading] = useState(false)
+  const [billingBusyCode, setBillingBusyCode] = useState<string | null>(null)
+
   const scopedOrganizations = useMemo(
     () =>
       orgAdminOnly
@@ -844,7 +900,7 @@ export function AdminPage({
   const refreshOrganizations = useCallback(async () => {
     try {
       const fresh = await fetchMyOrganizations()
-      setOrgList(fresh)
+      setFreshOrgs(fresh)
     } catch {
       // Giữ danh sách tổ chức hiện có nếu làm mới thất bại tạm thời.
     }
@@ -888,12 +944,76 @@ export function AdminPage({
   }, [onNotify, orgAdminOnly, activeOrganizationId])
 
   useEffect(() => {
-    void loadOrganizationData()
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) return loadOrganizationData()
+    })
+    return () => {
+      cancelled = true
+    }
   }, [loadOrganizationData])
 
   useEffect(() => {
-    void loadAuditLogs()
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) return loadAuditLogs()
+    })
+    return () => {
+      cancelled = true
+    }
   }, [loadAuditLogs])
+
+  const loadBilling = useCallback(async () => {
+    if (!activeOrganizationId) {
+      setBillingPlans([])
+      setBillingSubscription(null)
+      setBillingPayments([])
+      return
+    }
+    setBillingLoading(true)
+    const [plansResult, subResult, paymentsResult] = await Promise.allSettled([
+      fetchPlans(),
+      fetchOrgSubscription(activeOrganizationId),
+      fetchOrgPayments(activeOrganizationId),
+    ])
+    if (plansResult.status === 'fulfilled') setBillingPlans(plansResult.value)
+    if (subResult.status === 'fulfilled') setBillingSubscription(subResult.value)
+    if (paymentsResult.status === 'fulfilled') setBillingPayments(paymentsResult.value)
+    const failed = [plansResult, subResult, paymentsResult].find((r) => r.status === 'rejected')
+    if (failed && failed.status === 'rejected') {
+      onNotify(errorMessage(failed.reason, 'Không tải được thông tin gói dịch vụ.'))
+    }
+    setBillingLoading(false)
+  }, [activeOrganizationId, onNotify])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) return loadBilling()
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [loadBilling])
+
+  const handleCheckoutSandbox = async (planCode: string) => {
+    if (!activeOrganizationId || billingBusyCode) return
+    setBillingBusyCode(planCode)
+    try {
+      const payment = await checkoutSubscription(activeOrganizationId, {
+        planCode,
+        billingCycle: 'MONTHLY',
+        provider: 'SANDBOX',
+      })
+      await confirmSandboxPayment(payment.id, true)
+      onNotify(`Đã kích hoạt gói ${payment.planName ?? planCode} cho tổ chức (thanh toán sandbox).`)
+      await loadBilling()
+    } catch (checkoutError) {
+      onNotify(errorMessage(checkoutError, 'Không kích hoạt được gói dịch vụ.'))
+    } finally {
+      setBillingBusyCode(null)
+    }
+  }
 
   const loadOrgConsents = useCallback(
     async (orgId: number | null = activeOrganizationId) => {
@@ -986,14 +1106,6 @@ export function AdminPage({
       setRevokingConsentId(null)
     }
   }
-
-  useEffect(() => {
-    setMemberPage(0)
-  }, [memberSearch, memberFilter, activeOrganizationId])
-
-  useEffect(() => {
-    setAuditPage(0)
-  }, [auditSearch])
 
   const scopedClasses = useMemo(
     () =>
@@ -1201,6 +1313,7 @@ export function AdminPage({
     { key: 'courses', label: 'Khóa học', icon: 'menu_book', badge: courses.length },
     { key: 'settings', label: 'Cài đặt tổ chức', icon: 'settings' },
     { key: 'consents', label: 'Consent tổ chức', icon: 'verified_user', badge: orgConsents.length },
+    { key: 'billing', label: 'Gói dịch vụ', icon: 'payments' },
     { key: 'audit', label: 'Nhật ký kiểm toán', icon: 'monitoring', badge: auditLogs.length },
   ]
 
@@ -1341,6 +1454,7 @@ export function AdminPage({
               onChange={(event) => {
                 const nextOrgId = Number(event.target.value)
                 setOrganizationId(nextOrgId)
+                setMemberPage(0)
                 if (tab === 'consents') {
                   void loadOrgConsents(nextOrgId)
                 }
@@ -1754,7 +1868,10 @@ export function AdminPage({
                   type="button"
                   aria-pressed={memberFilter === item.key}
                   className={memberFilter === item.key ? 'is-active' : ''}
-                  onClick={() => setMemberFilter(item.key)}
+                  onClick={() => {
+                    setMemberFilter(item.key)
+                    setMemberPage(0)
+                  }}
                 >
                   {item.label}
                   {item.key === 'all' && <span>{members.length}</span>}
@@ -1766,7 +1883,10 @@ export function AdminPage({
               <Icon name="search" size={15}  />
               <input
                 value={memberSearch}
-                onChange={(event) => setMemberSearch(event.target.value)}
+                onChange={(event) => {
+                  setMemberSearch(event.target.value)
+                  setMemberPage(0)
+                }}
                 placeholder="Tìm tên, email, vai trò..."
                 aria-label="Tìm thành viên"
               />
@@ -2275,7 +2395,10 @@ export function AdminPage({
               <Icon name="search" size={15}  />
               <input
                 value={auditSearch}
-                onChange={(event) => setAuditSearch(event.target.value)}
+                onChange={(event) => {
+                  setAuditSearch(event.target.value)
+                  setAuditPage(0)
+                }}
                 placeholder="Tìm trong nhật ký..."
                 aria-label="Tìm nhật ký"
               />
@@ -2339,6 +2462,177 @@ export function AdminPage({
             </>
           )}
         </section>
+      )}
+
+      {tab === 'billing' && (
+        <>
+          <section className="panel admin-table-panel">
+            <div className="admin-panel-head admin-table-head">
+              <div>
+                <h2>Gói dịch vụ hiện tại</h2>
+                <p>
+                  {billingSubscription
+                    ? `${billingSubscription.planName ?? billingSubscription.planCode} • hiệu lực tới ${formatDateTime(billingSubscription.expiresAt)}`
+                    : 'Chưa tải được thông tin thuê bao.'}
+                </p>
+              </div>
+              <div className="admin-head-actions">
+                <button
+                  type="button"
+                  className="button button-muted"
+                  onClick={() => void loadBilling()}
+                  disabled={billingLoading}
+                >
+                  <Icon name="refresh" size={16} /> Làm mới
+                </button>
+              </div>
+            </div>
+            {billingLoading ? (
+              <p>Đang tải thông tin gói dịch vụ…</p>
+            ) : billingSubscription ? (
+              <div className="admin-overview-grid">
+                <div>
+                  <span>Trạng thái</span>
+                  <strong>
+                    {billingSubscription.status}
+                    {billingSubscription.readOnlyMode ? ' (chỉ đọc)' : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span>Lớp đang dùng</span>
+                  <strong>
+                    {billingSubscription.activeClassCount}
+                    {billingSubscription.maxClasses ? ` / ${billingSubscription.maxClasses}` : ''}
+                  </strong>
+                </div>
+                <div>
+                  <span>Sĩ số tối đa / lớp</span>
+                  <strong>{billingSubscription.maxStudentsPerClass}</strong>
+                </div>
+                <div>
+                  <span>Dung lượng tối đa</span>
+                  <strong>{billingSubscription.storageGb} GB</strong>
+                </div>
+              </div>
+            ) : null}
+            {billingSubscription?.readOnlyMode && (
+              <p>
+                Tổ chức đang ở chế độ chỉ đọc do gói đã hết hạn hoặc bị hủy (BR-08). Hãy gia hạn gói để
+                tiếp tục tạo lớp và buổi học mới.
+              </p>
+            )}
+          </section>
+
+          <section className="panel admin-table-panel">
+            <div className="admin-panel-head admin-table-head">
+              <div>
+                <h2>Chọn gói</h2>
+                <p>Cổng thanh toán thật chưa cấu hình — nút bên dưới chạy luồng sandbox để kích hoạt gói.</p>
+              </div>
+            </div>
+            <div className="table-scroll">
+              <table className="data-table admin-data-table">
+                <thead>
+                  <tr>
+                    <th>Gói</th>
+                    <th>Giá / tháng</th>
+                    <th>Sĩ số / lớp</th>
+                    <th>Dung lượng</th>
+                    <th>Tính năng</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {billingPlans.map((plan) => {
+                    const isCurrent =
+                      billingSubscription?.planCode === plan.code && billingSubscription?.status === 'ACTIVE'
+                    return (
+                      <tr key={plan.code}>
+                        <td>
+                          <strong>{plan.name}</strong> <span>({plan.code})</span>
+                        </td>
+                        <td>
+                          {plan.priceMonthly.toLocaleString('vi-VN')} {plan.currency ?? 'VND'}
+                        </td>
+                        <td>{plan.maxStudentsPerClass}</td>
+                        <td>{plan.storageGb} GB</td>
+                        <td>
+                          {[
+                            plan.allowRecording ? 'Ghi hình' : null,
+                            plan.allowAi ? 'AI' : null,
+                            plan.allowBreakout ? 'Breakout' : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' • ') || '—'}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="button button-primary button-small"
+                            disabled={isCurrent || billingBusyCode === plan.code || !activeOrganizationId}
+                            onClick={() => void handleCheckoutSandbox(plan.code)}
+                          >
+                            {isCurrent
+                              ? 'Đang dùng'
+                              : billingBusyCode === plan.code
+                                ? 'Đang xử lý…'
+                                : 'Kích hoạt (sandbox)'}
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel admin-table-panel">
+            <div className="admin-panel-head admin-table-head">
+              <div>
+                <h2>Lịch sử thanh toán</h2>
+                <p>{billingPayments.length} giao dịch gần nhất của tổ chức.</p>
+              </div>
+            </div>
+            <div className="table-scroll">
+              <table className="data-table admin-data-table">
+                <thead>
+                  <tr>
+                    <th>Mã giao dịch</th>
+                    <th>Gói</th>
+                    <th>Số tiền</th>
+                    <th>Cổng</th>
+                    <th>Trạng thái</th>
+                    <th>Thời gian</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {billingPayments.map((payment) => (
+                    <tr key={payment.id}>
+                      <td>{payment.transactionRef ?? payment.id}</td>
+                      <td>{payment.planName ?? payment.planCode}</td>
+                      <td>
+                        {payment.amount.toLocaleString('vi-VN')} {payment.currency}
+                      </td>
+                      <td>{payment.provider}</td>
+                      <td>
+                        <Badge tone={payment.status === 'SUCCEEDED' || payment.status === 'PAID' ? 'done' : 'neutral'}>
+                          {payment.status}
+                        </Badge>
+                      </td>
+                      <td>{formatDateTime(payment.paidAt ?? payment.createdAt)}</td>
+                    </tr>
+                  ))}
+                  {billingPayments.length === 0 && (
+                    <tr>
+                      <td colSpan={6}>Chưa có giao dịch nào.</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
       )}
 
       <AddMemberModal

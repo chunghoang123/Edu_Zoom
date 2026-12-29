@@ -1,6 +1,7 @@
 package com.eduroom.backend.web;
 
 import com.eduroom.backend.security.CurrentUser;
+import com.eduroom.backend.service.AgoraService;
 import com.eduroom.backend.service.SessionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -13,15 +14,18 @@ import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/sessions")
@@ -48,21 +52,31 @@ public class SessionController {
     public record AttendanceRequest(Boolean mic, Boolean camera, Boolean hand) {
     }
 
+    public record MarkAttendanceRequest(@NotBlank(message = "Thiếu trạng thái điểm danh") String status) {
+    }
+
     public record SendMessageRequest(
             @NotBlank(message = "Tin nhắn không được để trống") @Size(max = 2000) String body) {
+    }
+
+    public record SaveWhiteboardRequest(
+            String pagesJson,
+            Integer currentPage,
+            Boolean allowStudentDraw,
+            List<Long> allowedStudentIds) {
     }
 
     @GetMapping("/week")
     @Operation(summary = "Lịch học trong tuần chứa ngày được hỏi (mặc định tuần hiện tại)")
     public List<SessionService.ScheduleDto> week(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-        return sessionService.week(date == null ? LocalDate.now() : date);
+        return sessionService.week(CurrentUser.require(), date == null ? LocalDate.now() : date);
     }
 
     @GetMapping
     @Operation(summary = "Danh sách buổi học của một lớp (truyền ?classId=)")
     public List<SessionService.SessionDto> listByClass(@RequestParam Long classId) {
-        return sessionService.listByClass(classId);
+        return sessionService.listByClass(CurrentUser.require(), classId);
     }
 
     @PostMapping
@@ -87,10 +101,47 @@ public class SessionController {
         return sessionService.end(id, CurrentUser.require());
     }
 
+    @PostMapping("/{id}/cancel")
+    @Operation(summary = "Hủy buổi học đã lên lịch (BR-02)")
+    public SessionService.SessionDto cancel(@PathVariable long id) {
+        return sessionService.cancel(id, CurrentUser.require());
+    }
+
+    @PostMapping("/{id}/video-token")
+    @Operation(summary = "Lấy Agora token và channel_name để vào phòng video của buổi học")
+    public AgoraService.AgoraTokenDto videoToken(@PathVariable long id) {
+        return sessionService.getOrCreateAgoraToken(id, CurrentUser.require());
+    }
+
+    @PostMapping("/{sessionId}/recording/start")
+    @Operation(summary = "Bắt đầu ghi hình buổi học (chỉ giáo viên lớp, chỉ khi có Consent hợp lệ)")
+    public void startRecording(@PathVariable long sessionId) {
+        sessionService.startRecording(sessionId, CurrentUser.require());
+    }
+
+    @PostMapping("/{sessionId}/recording/stop")
+    @Operation(summary = "Dừng ghi hình buổi học (chỉ giáo viên lớp)")
+    public void stopRecording(@PathVariable long sessionId) {
+        sessionService.stopRecording(sessionId, CurrentUser.require());
+    }
+
     @PostMapping("/{id}/join")
-    @Operation(summary = "Vào buổi học (tạo/cập nhật bản ghi điểm danh)")
+    @Operation(summary = "Vào buổi học LIVE (tự điểm danh, đi muộn sau 10 phút)")
     public SessionService.AttendanceDto join(@PathVariable long id) {
         return sessionService.join(id, CurrentUser.require());
+    }
+
+    @PostMapping("/{id}/leave")
+    @Operation(summary = "Rời buổi học (cộng dồn thời lượng tham gia)")
+    public SessionService.AttendanceDto leave(@PathVariable long id) {
+        return sessionService.leave(id, CurrentUser.require());
+    }
+
+    @PatchMapping("/{id}/attendances/{userId}")
+    @Operation(summary = "Giáo viên đánh dấu có phép/vắng cho học sinh")
+    public SessionService.AttendanceDto markAttendance(@PathVariable long id, @PathVariable long userId,
+                                                       @Valid @RequestBody MarkAttendanceRequest request) {
+        return sessionService.markAttendance(id, userId, CurrentUser.require(), request.status());
     }
 
     @PatchMapping("/{id}/attendance/me")
@@ -127,5 +178,34 @@ public class SessionController {
     public SessionService.SessionMessageDto sendMessage(@PathVariable long id,
                                                         @Valid @RequestBody SendMessageRequest request) {
         return sessionService.postMessage(id, CurrentUser.require(), request.body());
+    }
+
+    @GetMapping("/{sessionId}/whiteboard")
+    @Operation(summary = "Lấy trạng thái bảng trắng của buổi học")
+    public SessionService.WhiteboardStateDto getWhiteboard(@PathVariable long sessionId) {
+        return sessionService.getWhiteboard(sessionId, CurrentUser.require());
+    }
+
+    @PutMapping("/{sessionId}/whiteboard")
+    @Operation(summary = "Lưu trạng thái bảng trắng và phát đồng bộ tới phòng học")
+    public SessionService.WhiteboardStateDto saveWhiteboard(
+            @PathVariable long sessionId,
+            @RequestBody(required = false) SaveWhiteboardRequest request) {
+        SessionService.SaveWhiteboardCommand command = request == null
+                ? new SessionService.SaveWhiteboardCommand("[]", 0, null, null)
+                : new SessionService.SaveWhiteboardCommand(
+                        request.pagesJson(),
+                        request.currentPage(),
+                        request.allowStudentDraw(),
+                        request.allowedStudentIds());
+        return sessionService.saveWhiteboard(sessionId, CurrentUser.require(), command);
+    }
+
+    @PostMapping(value = "/{sessionId}/whiteboard/snapshot", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "Tải ảnh chụp bảng trắng lên kho lưu trữ và cập nhật snapshotUrl")
+    public SessionService.WhiteboardStateDto saveWhiteboardSnapshot(
+            @PathVariable long sessionId,
+            @RequestParam("file") MultipartFile file) {
+        return sessionService.saveWhiteboardSnapshot(sessionId, CurrentUser.require(), file);
     }
 }

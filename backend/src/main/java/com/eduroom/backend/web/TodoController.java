@@ -10,6 +10,7 @@ import jakarta.validation.constraints.NotNull;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -62,5 +63,12 @@ public class TodoController {
     @Operation(summary = "Đánh dấu hoàn thành/chưa xong một việc")
     public TodoService.TodoDto setDone(@PathVariable long id, @Valid @RequestBody SetDoneRequest request) {
         return todoService.setDone(id, CurrentUser.require(), request.done());
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Xóa mềm một việc cần làm")
+    public void delete(@PathVariable long id) {
+        todoService.delete(id, CurrentUser.require());
     }
 }

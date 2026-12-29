@@ -10,6 +10,7 @@ import jakarta.validation.constraints.Size;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -42,6 +43,12 @@ public class MessageController {
     @Operation(summary = "Lịch sử tin nhắn của một hội thoại (đánh dấu đã đọc)")
     public List<MessageService.MessageDto> messages(@PathVariable long id) {
         return messageService.messages(id, CurrentUser.require());
+    }
+
+    @PatchMapping("/{id}/read")
+    @Operation(summary = "Đánh dấu hội thoại đã đọc")
+    public MessageService.ThreadDto markRead(@PathVariable long id) {
+        return messageService.markRead(id, CurrentUser.require());
     }
 
     @PostMapping("/{id}/messages")

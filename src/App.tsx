@@ -1,20 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { ClassDetailModal } from './components/ClassDetailModal'
 import { CreateClassModal } from './components/CreateClassModal'
 import { HelpModal } from './components/HelpModal'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/ui'
 import { Topbar } from './components/Topbar'
-import { AdminPage } from './pages/AdminPage'
-import { AssignmentsPage } from './pages/AssignmentsPage'
 import { AuthPage } from './pages/AuthPage'
-import { ClassesPage } from './pages/ClassesPage'
-import { Classroom } from './pages/Classroom'
 import { Dashboard } from './pages/Dashboard'
-import { ExamsPage } from './pages/ExamsPage'
-import { LibraryPage } from './pages/LibraryPage'
-import { MessagesPage } from './pages/MessagesPage'
-import { SchedulePage } from './pages/SchedulePage'
+
+// Tách chunk theo trang: chỉ trang mặc định (Auth/Dashboard) vào bundle đầu; các trang nặng tải khi mở.
+const AdminPage = lazy(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })))
+const AssignmentsPage = lazy(() =>
+  import('./pages/AssignmentsPage').then((m) => ({ default: m.AssignmentsPage })),
+)
+const ClassesPage = lazy(() => import('./pages/ClassesPage').then((m) => ({ default: m.ClassesPage })))
+const Classroom = lazy(() => import('./pages/Classroom').then((m) => ({ default: m.Classroom })))
+const ExamsPage = lazy(() => import('./pages/ExamsPage').then((m) => ({ default: m.ExamsPage })))
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })))
+const MessagesPage = lazy(() => import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })))
+const SchedulePage = lazy(() => import('./pages/SchedulePage').then((m) => ({ default: m.SchedulePage })))
+
+function PageFallback() {
+  return (
+    <div className="app-boot" role="status">
+      <strong>EduRoom</strong>
+      <p>Đang tải trang…</p>
+    </div>
+  )
+}
 import {
   ApiError,
   createClassRemote,
@@ -31,6 +44,7 @@ import {
   hasStoredSession,
   loadSession,
   logout,
+  markThreadReadRemote,
   setTodoDoneRemote,
 } from './api/client'
 import type {
@@ -49,11 +63,28 @@ import './App.css'
 
 const dayLabels = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']
 
+const PAGE_HASHES: Page[] = [
+  'admin',
+  'dashboard',
+  'schedule',
+  'classes',
+  'assignments',
+  'exams',
+  'library',
+  'messages',
+]
+
+/** Đọc trang từ hash URL (#classes...) để deep-link và nút Back hoạt động; hash lạ -> null. */
+function pageFromHash(): Page | null {
+  const hash = window.location.hash.replace(/^#\/?/, '')
+  return (PAGE_HASHES as string[]).includes(hash) ? (hash as Page) : null
+}
+
 function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadSession())
   const [booting, setBooting] = useState(() => hasStoredSession())
-  const [page, setPage] = useState<Page>(() =>
-    session?.user.role === 'ADMIN' ? 'admin' : 'dashboard',
+  const [page, setPage] = useState<Page>(
+    () => pageFromHash() ?? (session?.user.role === 'ADMIN' ? 'admin' : 'dashboard'),
   )
   const [classes, setClasses] = useState<ClassItem[]>([])
   const [tasks, setTasks] = useState<TodoItem[]>([])
@@ -73,6 +104,10 @@ function App() {
   const [activeClass, setActiveClass] = useState<ClassItem | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
+  const threadsRef = useRef<ChatThread[]>([])
+  useEffect(() => {
+    threadsRef.current = threads
+  }, [threads])
 
   const notify = useCallback((message: string) => {
     setToast(message)
@@ -106,6 +141,25 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [page])
 
+  // Đồng bộ trang hiện tại lên hash URL (replaceState không kích hoạt hashchange, không vòng lặp).
+  useEffect(() => {
+    if (!session) return
+    const target = `#${page}`
+    if (window.location.hash !== target) {
+      window.history.replaceState(null, '', target)
+    }
+  }, [page, session])
+
+  // Nút Back/Forward của trình duyệt -> đổi trang theo hash.
+  useEffect(() => {
+    const onHashChange = () => {
+      const next = pageFromHash()
+      if (next) setPage(next)
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [])
+
   // Xác thực lại phiên đã lưu khi tải trang; token hết hạn thì quay về trang đăng nhập.
   useEffect(() => {
     if (!booting) return
@@ -121,7 +175,7 @@ function App() {
             user,
             organizations: orgsResult ?? current?.organizations ?? [],
           }))
-          if (user.role === 'ADMIN') {
+          if (user.role === 'ADMIN' && !pageFromHash()) {
             setPage('admin')
           }
         }
@@ -149,16 +203,8 @@ function App() {
     return () => window.removeEventListener('eduroom:session-expired', onExpired)
   }, [resetWorkspaceState])
 
-  // Trang quản trị mở cho ADMIN hệ thống và org-ADMIN đang ACTIVE trong ít nhất một tổ chức.
-  useEffect(() => {
-    if (!session || page !== 'admin') return
-    const canManageOrganization = session.organizations.some(
-      (org) => org.myRole === 'ADMIN' && (!org.myStatus || org.myStatus === 'ACTIVE'),
-    )
-    if (session.user.role !== 'ADMIN' && !canManageOrganization) {
-      setPage('dashboard')
-    }
-  }, [page, session])
+  // Trang quản trị mở cho ADMIN hệ thống và org-ADMIN đang ACTIVE trong ít nhất một tổ chức
+  // (tự động fallback về dashboard qua activePage khi render nếu không đủ quyền).
 
   const reloadData = useCallback(async () => {
     const [
@@ -202,7 +248,13 @@ function App() {
   // Tải dữ liệu một lần duy nhất sau khi boot xong và có người dùng đăng nhập.
   useEffect(() => {
     if (booting || activeUserId === null) return
-    void reloadData()
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) return reloadData()
+    })
+    return () => {
+      cancelled = true
+    }
   }, [booting, activeUserId, reloadData])
 
   const toggleTask = (id: string) => {
@@ -258,11 +310,20 @@ function App() {
   }
 
   const markThreadRead = useCallback((threadId: string) => {
+    const previous = threadsRef.current.find((thread) => thread.id === threadId)
     setThreads((current) =>
       current.map((thread) =>
         thread.id === threadId && thread.unread > 0 ? { ...thread, unread: 0 } : thread,
       ),
     )
+    // Đồng bộ trạng thái đã đọc xuống máy chủ; lỗi mạng thì hoàn lại số chưa đọc cũ.
+    markThreadReadRemote(threadId).catch(() => {
+      if (previous && previous.unread > 0) {
+        setThreads((current) =>
+          current.map((thread) => (thread.id === threadId ? { ...thread, unread: previous.unread } : thread)),
+        )
+      }
+    })
   }, [])
 
   const signOut = async () => {
@@ -273,9 +334,12 @@ function App() {
     notify('Bạn đã đăng xuất khỏi EduRoom.')
   }
 
-  const handleAuthenticated = (nextSession: AuthSession) => {
+  const handleAuthenticated = (nextSession: AuthSession, openAdmin = false) => {
     setSession(nextSession)
-    setPage(nextSession.user.role === 'ADMIN' ? 'admin' : 'dashboard')
+    const isSchoolAdmin = nextSession.organizations.some(
+      (org) => org.myRole === 'ADMIN' && (!org.myStatus || org.myStatus === 'ACTIVE'),
+    )
+    setPage(nextSession.user.role === 'ADMIN' || (openAdmin && isSchoolAdmin) ? 'admin' : 'dashboard')
   }
 
   const enterSession = useCallback(
@@ -330,21 +394,29 @@ function App() {
   }
 
   if (inClass) {
+    const activeClassroomOrg =
+      activeClass?.organizationId != null
+        ? session.organizations.find((org) => org.id === activeClass.organizationId) ??
+          session.organizations[0]
+        : session.organizations[0]
     return (
       <>
-        <Classroom
-          user={session.user}
-          sessionId={activeSessionId}
-          classItem={activeClass}
-          onLeave={() => {
-            setInClass(false)
-            setActiveSessionId(null)
-            setActiveClass(null)
-            void reloadData()
-            notify('Bạn đã rời lớp học. Tiến trình buổi học đã được lưu.')
-          }}
-          onNotify={notify}
-        />
+        <Suspense fallback={<PageFallback />}>
+          <Classroom
+            user={session.user}
+            sessionId={activeSessionId}
+            classItem={activeClass}
+            allowRecording={activeClassroomOrg?.allowRecording !== false}
+            onLeave={() => {
+              setInClass(false)
+              setActiveSessionId(null)
+              setActiveClass(null)
+              void reloadData()
+              notify('Bạn đã rời lớp học. Tiến trình buổi học đã được lưu.')
+            }}
+            onNotify={notify}
+          />
+        </Suspense>
         {toast && <Toast message={toast} onClose={() => setToast(null)} />}
       </>
     )
@@ -389,7 +461,7 @@ function App() {
   const roleTheme =
     session.user.role === 'ADMIN'
       ? 'admin'
-      : session.user.role === 'STUDENT' || session.user.role === 'PARENT'
+      : session.user.role === 'STUDENT'
         ? 'student'
         : 'teacher'
 
@@ -400,18 +472,20 @@ function App() {
 
   const messageUnread = threads.reduce((total, thread) => total + thread.unread, 0)
   const assignmentBadgeCount =
-    session.user.role === 'STUDENT' || session.user.role === 'PARENT'
+    session.user.role === 'STUDENT'
       ? assignments.filter((item) => item.status === 'open').length
       : assignments.filter((item) => item.status === 'grading').length
 
   const canManageOrganization = session.organizations.some(
     (org) => org.myRole === 'ADMIN' && (!org.myStatus || org.myStatus === 'ACTIVE'),
   )
+  const activePage: Page =
+    page === 'admin' && session.user.role !== 'ADMIN' && !canManageOrganization ? 'dashboard' : page
 
   return (
     <div className="app-shell" data-role={roleTheme}>
       <Sidebar
-        page={page}
+        page={activePage}
         open={sidebarOpen}
         user={session.user}
         canManageOrganization={canManageOrganization}
@@ -434,7 +508,7 @@ function App() {
 
       <div className="main-shell">
         <Topbar
-          page={page}
+          page={activePage}
           search={search}
           user={session.user}
           nextSession={nextSession}
@@ -450,8 +524,9 @@ function App() {
           onLogout={signOut}
         />
 
-        <main className="page-stage" key={page}>
-          {page === 'admin' && (session.user.role === 'ADMIN' || canManageOrganization) && (
+        <main className="page-stage" key={activePage}>
+          <Suspense fallback={<PageFallback />}>
+          {activePage === 'admin' && (session.user.role === 'ADMIN' || canManageOrganization) && (
             <AdminPage
               user={session.user}
               orgAdminOnly={session.user.role !== 'ADMIN'}
@@ -462,7 +537,7 @@ function App() {
               onReloadData={reloadData}
             />
           )}
-          {page === 'dashboard' && (
+          {activePage === 'dashboard' && (
             <Dashboard
               user={session.user}
               organizationName={organization?.name ?? 'Không gian cá nhân'}
@@ -492,7 +567,7 @@ function App() {
               onEnterSession={(sessionId) => enterSession(sessionId)}
             />
           )}
-          {page === 'schedule' && (
+          {activePage === 'schedule' && (
             <SchedulePage
               user={session.user}
               classes={classes}
@@ -502,7 +577,7 @@ function App() {
               onNotify={notify}
             />
           )}
-          {page === 'classes' && (
+          {activePage === 'classes' && (
             <ClassesPage
               user={session.user}
               classes={classes}
@@ -512,7 +587,7 @@ function App() {
               onCreate={() => setCreateOpen(true)}
             />
           )}
-          {page === 'assignments' && (
+          {activePage === 'assignments' && (
             <AssignmentsPage
               user={session.user}
               classes={classes}
@@ -521,7 +596,7 @@ function App() {
               onNotify={notify}
             />
           )}
-          {page === 'library' && (
+          {activePage === 'library' && (
             <LibraryPage
               user={session.user}
               classes={classes}
@@ -530,7 +605,7 @@ function App() {
               onNotify={notify}
             />
           )}
-          {page === 'messages' && (
+          {activePage === 'messages' && (
             <MessagesPage
               user={session.user}
               threads={threads}
@@ -538,14 +613,16 @@ function App() {
               onNotify={notify}
             />
           )}
-          {page === 'exams' && (
+          {activePage === 'exams' && (
             <ExamsPage
               user={session.user}
               classes={classes}
+              activeOrgId={session.organizations[0]?.id}
               onReloadData={reloadData}
               onNotify={notify}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

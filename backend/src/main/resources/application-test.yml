@@ -12,3 +12,10 @@ spring:
 eduroom:
   seed:
     enabled: true
+  storage:
+    provider: local
+    local-dir: ${java.io.tmpdir}/eduroom-test-uploads
+  mail:
+    enabled: false
+  rate-limit:
+    auth-requests-per-minute: 120

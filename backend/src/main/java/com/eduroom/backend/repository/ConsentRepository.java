@@ -15,6 +15,12 @@ public interface ConsentRepository extends JpaRepository<Consent, Long> {
 
     boolean existsByUserIdAndPurposeAndGrantedTrueAndSessionIsNull(Long userId, String purpose);
 
+    boolean existsByUserIdAndOrganizationIdAndPurposeAndGrantedTrueAndSessionIsNull(
+            Long userId, Long organizationId, String purpose);
+
+    boolean existsByUserIdAndPurposeAndGrantedTrueAndSessionIsNullAndOrganizationIsNull(
+            Long userId, String purpose);
+
     Optional<Consent> findFirstByUserIdAndSessionIdAndPurposeOrderByDecidedAtDesc(
             Long userId, Long sessionId, String purpose);
 

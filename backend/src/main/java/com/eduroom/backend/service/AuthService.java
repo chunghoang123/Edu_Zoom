@@ -2,6 +2,7 @@ package com.eduroom.backend.service;
 
 import com.eduroom.backend.common.ApiException;
 import com.eduroom.backend.config.BackendProperties;
+import com.eduroom.backend.mail.EmailService;
 import com.eduroom.backend.domain.PasswordResetToken;
 import com.eduroom.backend.domain.RefreshToken;
 import com.eduroom.backend.domain.User;
@@ -19,6 +20,8 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpStatus;
@@ -35,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class AuthService {
 
     private static final int RESET_TOKEN_MINUTES = 30;
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
@@ -45,6 +49,7 @@ public class AuthService {
     private final AuditService auditService;
     private final OrganizationService organizationService;
     private final Environment environment;
+    private final EmailService emailService;
 
     public AuthService(UserRepository userRepository,
                        RefreshTokenRepository refreshTokenRepository,
@@ -54,7 +59,8 @@ public class AuthService {
                        BackendProperties properties,
                        AuditService auditService,
                        OrganizationService organizationService,
-                       Environment environment) {
+                       Environment environment,
+                       EmailService emailService) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.resetTokenRepository = resetTokenRepository;
@@ -64,6 +70,7 @@ public class AuthService {
         this.auditService = auditService;
         this.organizationService = organizationService;
         this.environment = environment;
+        this.emailService = emailService;
     }
 
     public record UserDto(Long id, String email, String fullName, String role, boolean enabled,
@@ -83,17 +90,25 @@ public class AuthService {
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw ApiException.conflict("EMAIL_EXISTS", "Email đã được đăng ký");
         }
+        boolean registeringSchool = isSchoolRegistrationRole(accountRole);
         User.Role role = parseRegistrationRole(accountRole);
         // Học sinh tự đăng ký bắt buộc ngày sinh để xác định nhóm tuổi/đồng thuận giám hộ (FR-ORG-12).
         if (role == User.Role.STUDENT && dateOfBirth == null) {
             throw ApiException.badRequest("DATE_OF_BIRTH_REQUIRED",
                     "Học sinh cần khai báo ngày sinh để xác định nhóm tuổi");
         }
+        if (registeringSchool && (organizationName == null || organizationName.isBlank())) {
+            throw ApiException.badRequest("ORGANIZATION_NAME_REQUIRED",
+                    "Vui lòng nhập tên trường học hoặc tổ chức giáo dục");
+        }
         User user = new User(normalizedEmail, passwordEncoder.encode(rawPassword), fullName.trim(), role);
         user.setDateOfBirth(dateOfBirth);
         userRepository.save(user);
 
-        if (role == User.Role.TEACHER) {
+        if (registeringSchool) {
+            organizationService.createForUser(user, organizationName.trim(),
+                    com.eduroom.backend.domain.Organization.Type.SCHOOL);
+        } else if (role == User.Role.TEACHER) {
             if (organizationName == null || organizationName.isBlank()) {
                 organizationService.createPersonalOrganization(user);
             } else {
@@ -157,9 +172,31 @@ public class AuthService {
         String rawToken = generateOpaqueToken();
         resetTokenRepository.save(new PasswordResetToken(found, sha256Hex(rawToken),
                 LocalDateTime.now().plusMinutes(RESET_TOKEN_MINUTES)));
+        sendPasswordResetEmail(found, rawToken);
         auditService.log(found, "PASSWORD_RESET_REQUESTED", "User", found.getId(), normalizedEmail);
         String exposedToken = environment.acceptsProfiles(Profiles.of("dev", "test")) ? rawToken : null;
         return new PasswordResetResponse(genericMessage, exposedToken, RESET_TOKEN_MINUTES);
+    }
+
+    /**
+     * Gửi email hướng dẫn đặt lại mật khẩu qua cổng {@link EmailService} (SMTP thật khi
+     * {@code eduroom.mail.enabled=true}, ghi log/outbox ở dev/test). Lỗi gửi không làm lộ
+     * thông tin tài khoản: chỉ ghi log phía máy chủ, phản hồi API vẫn giữ thông điệp chung.
+     */
+    private void sendPasswordResetEmail(User user, String rawToken) {
+        String baseUrl = properties.getMail().getFrontendBaseUrl();
+        String trimmedBase = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
+        String resetLink = trimmedBase + "/?resetToken=" + rawToken;
+        String body = "Xin chào " + user.getFullName() + ",\n\n"
+                + "Bạn (hoặc ai đó) vừa yêu cầu đặt lại mật khẩu EduRoom.\n"
+                + "Mở liên kết sau trong vòng " + RESET_TOKEN_MINUTES + " phút để đặt mật khẩu mới:\n"
+                + resetLink + "\n\n"
+                + "Nếu bạn không yêu cầu, hãy bỏ qua email này; mật khẩu hiện tại vẫn không đổi.\n";
+        try {
+            emailService.sendEmail(user.getEmail(), "Đặt lại mật khẩu EduRoom", body);
+        } catch (RuntimeException e) {
+            log.warn("Không gửi được email đặt lại mật khẩu tới {}: {}", user.getEmail(), e.getMessage());
+        }
     }
 
     public void resetPassword(String rawToken, String newPassword) {
@@ -237,19 +274,27 @@ public class AuthService {
                 organizationService.mine(principal));
     }
 
+    private boolean isSchoolRegistrationRole(String rawRole) {
+        if (rawRole == null || rawRole.isBlank()) {
+            return false;
+        }
+        String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+        return "SCHOOL".equals(normalized) || "INSTITUTION".equals(normalized);
+    }
+
     private User.Role parseRegistrationRole(String rawRole) {
         if (rawRole == null || rawRole.isBlank()) {
             return User.Role.STUDENT;
         }
         String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
-        if ("TEACHER".equals(normalized)) {
+        if ("TEACHER".equals(normalized) || "SCHOOL".equals(normalized) || "INSTITUTION".equals(normalized)) {
             return User.Role.TEACHER;
         }
         if ("STUDENT".equals(normalized)) {
             return User.Role.STUDENT;
         }
         throw ApiException.badRequest("INVALID_ROLE",
-                "Chỉ có thể đăng ký với vai trò TEACHER hoặc STUDENT");
+                "Chỉ có thể đăng ký với vai trò STUDENT, TEACHER hoặc SCHOOL");
     }
 
     private String generateOpaqueToken() {

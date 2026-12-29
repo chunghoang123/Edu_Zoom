@@ -5,27 +5,21 @@ import type { UserRole } from '../types'
 const roleGuides: { role: UserRole; title: string; summary: string }[] = [
   {
     role: 'ADMIN',
-    title: 'Quản trị viên (ADMIN)',
+    title: 'Trường học / Tổ chức giáo dục (Admin)',
     summary:
-      'Quản lý tổ chức, môn học/khóa học, thành viên, phê duyệt liên kết phụ huynh – học sinh, cấu hình ghi hình/AI, gói thuê bao và nhật ký kiểm toán.',
+      'Quản lý tập trung nhiều giáo viên, học sinh, lớp học, lịch học, cấu hình ghi hình, gói thuê bao và hệ thống báo cáo trên Admin Dashboard.',
   },
   {
     role: 'TEACHER',
-    title: 'Giáo viên & Trợ giảng (TEACHER / ASSISTANT)',
+    title: 'Giáo viên (Teacher)',
     summary:
-      'Tạo lớp học, điều phối phòng học trực tuyến (WebRTC + Bảng trắng + Điểm danh + Ghi hình), ngân hàng câu hỏi, đề thi trực tuyến, giao bài và chấm điểm.',
+      'Trực tiếp tạo lớp, mở phòng học ảo (EduZoom + Bảng trắng + Điểm danh + Ghi hình), tải tài liệu giảng dạy, giao bài tập/kiểm tra và quản lý lớp.',
   },
   {
     role: 'STUDENT',
-    title: 'Học sinh (STUDENT)',
+    title: 'Học sinh (Student)',
     summary:
-      'Tham gia lớp trực tuyến, giơ tay phát biểu, làm bài tập có đính kèm tệp, làm bài thi có đồng hồ đếm ngược lưu nháp tự động và xem bảng điểm.',
-  },
-  {
-    role: 'PARENT',
-    title: 'Phụ huynh (PARENT)',
-    summary:
-      'Liên kết tài khoản với con, chuyển đổi nhanh hồ sơ học sinh trên thanh công cụ, theo dõi chuyên cần/điểm số và cấp đồng thuận người giám hộ trực tuyến.',
+      'Tham gia lớp học, tương tác trên bảng trắng, làm bài tập/kiểm tra và xem lại bản ghi bài giảng.',
   },
 ]
 
@@ -99,11 +93,9 @@ export function HelpModal({
               const iconName =
                 guide.role === 'ADMIN'
                   ? 'verified_user'
-                  : guide.role === 'PARENT'
-                    ? 'handshake'
-                    : guide.role === 'STUDENT'
-                      ? 'group'
-                      : 'school'
+                  : guide.role === 'STUDENT'
+                    ? 'group'
+                    : 'school'
               return (
                 <article
                   key={guide.role}

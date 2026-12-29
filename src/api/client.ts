@@ -4,6 +4,7 @@ import type {
   AdminMemberCreated,
   AdminMemberStatus,
   AdminUpdateUserInput,
+  AgoraTokenDto,
   Assignment,
   AssignmentSubmission,
   AttendanceStatus,
@@ -18,7 +19,6 @@ import type {
   ConsentItem,
   CreateAssignmentInput,
   CreateClassInput,
-  CreateConversationInput,
   CreateCourseInput,
   CreateExamInput,
   CreateMaterialInput,
@@ -37,7 +37,6 @@ import type {
   ExamStatus,
   FileType,
   GradeExamAttemptInput,
-  GradeReportDto,
   LibraryFile,
   NotificationItem,
   OrganizationItem,
@@ -48,8 +47,6 @@ import type {
   PollItem,
   QuestionItem,
   QuestionType,
-  RecordingItem,
-  RtcConfigDto,
   SaveWhiteboardInput,
   ScheduleItem,
   SessionAttendance,
@@ -61,13 +58,11 @@ import type {
   SubmitConsentInput,
   SubscriptionStatusDto,
   TodoItem,
-  UpdateAssignmentInput,
   UpdateClassInput,
   UpdateExamInput,
   UpdateOrganizationSettingsInput,
   UpdateProfileInput,
   UpdateQuestionInput,
-  UpdateSessionInput,
   UpdateSubjectInput,
   UploadedFileDto,
   WhiteboardStateDto,
@@ -453,7 +448,7 @@ export async function register(
     email: string
     password: string
     fullName: string
-    role: 'TEACHER' | 'STUDENT' | 'PARENT'
+    role: 'STUDENT' | 'TEACHER' | 'SCHOOL'
     organizationName?: string
     /** Ngày sinh yyyy-mm-dd; bắt buộc với STUDENT ở backend (FR-ORG-12). */
     dateOfBirth?: string
@@ -642,6 +637,10 @@ export function updateParentLinkStatus(
   })
 }
 
+export function deleteParentLink(id: number): Promise<void> {
+  return request<void>(`/parent-links/${id}`, { method: 'DELETE' })
+}
+
 export function fetchOrgParentLinks(orgId: number): Promise<ParentLinkItem[]> {
   return request<ParentLinkItem[]>(
     `/parent-links?organizationId=${encodeURIComponent(String(orgId))}`,
@@ -796,8 +795,20 @@ export function fetchWeekSchedule(date?: string): Promise<ScheduleItem[]> {
   return request<ScheduleItem[]>(`/sessions/week${query}`)
 }
 
-export function fetchClassSessions(classId: string | number): Promise<SessionItem[]> {
-  return request<SessionItem[]>(`/sessions?classId=${encodeURIComponent(String(classId))}`)
+/** Backend trả trạng thái buổi học dạng chữ thường (live/ended…); chuẩn hóa về SessionStatus. */
+export function normalizeSession<T extends SessionItem>(session: T): T {
+  const raw = String(session.status ?? '').toUpperCase()
+  const status = (['SCHEDULED', 'LIVE', 'ENDED', 'CANCELLED'].includes(raw)
+    ? raw
+    : 'SCHEDULED') as SessionItem['status']
+  return { ...session, status }
+}
+
+export async function fetchClassSessions(classId: string | number): Promise<SessionItem[]> {
+  const sessions = await request<SessionItem[]>(
+    `/sessions?classId=${encodeURIComponent(String(classId))}`,
+  )
+  return sessions.map(normalizeSession)
 }
 
 export function createSession(input: CreateSessionInput): Promise<SessionItem> {
@@ -813,41 +824,11 @@ export function createSession(input: CreateSessionInput): Promise<SessionItem> {
   })
 }
 
-export function updateSession(
-  id: string | number,
-  payload: UpdateSessionInput,
-): Promise<SessionItem> {
-  return request<SessionItem>(`/sessions/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify({
-      ...payload,
-      title: payload.title?.trim() || undefined,
-      room: payload.room === null ? null : payload.room?.trim() || undefined,
-    }),
-  })
-}
-
-export function deleteSession(id: string | number): Promise<void> {
-  return request<void>(`/sessions/${id}`, {
-    method: 'DELETE',
-  })
-}
-
 export function startSession(
   sessionId: string | number,
   recording = false,
 ): Promise<SessionItem> {
   return request<SessionItem>(`/sessions/${sessionId}/start`, {
-    method: 'POST',
-    body: JSON.stringify({ recording }),
-  })
-}
-
-export function toggleSessionRecording(
-  id: string | number,
-  recording: boolean,
-): Promise<SessionItem> {
-  return request<SessionItem>(`/sessions/${id}/recording`, {
     method: 'POST',
     body: JSON.stringify({ recording }),
   })
@@ -879,10 +860,6 @@ export function leaveSession(sessionId: string | number): Promise<SessionAttenda
 
 export function fetchSessionState(sessionId: string | number): Promise<SessionState> {
   return request<SessionState>(`/sessions/${sessionId}/state`)
-}
-
-export function fetchSessionRtcConfig(id: string | number): Promise<RtcConfigDto> {
-  return request<RtcConfigDto>(`/sessions/${id}/rtc-config`)
 }
 
 export function fetchWhiteboardState(
@@ -919,47 +896,6 @@ export function saveWhiteboardSnapshot(
       return form
     },
   )
-}
-
-export function fetchRecordings(params?: {
-  classId?: string | number
-  sessionId?: string | number
-  organizationId?: number
-}): Promise<RecordingItem[]> {
-  const qs = new URLSearchParams()
-  if (params?.classId != null) qs.set('classId', String(params.classId))
-  if (params?.sessionId != null) qs.set('sessionId', String(params.sessionId))
-  if (params?.organizationId != null) qs.set('organizationId', String(params.organizationId))
-  const suffix = qs.toString() ? `?${qs.toString()}` : ''
-  return request<RecordingItem[]>(`/recordings${suffix}`)
-}
-
-export function uploadSessionRecording(
-  sessionId: string | number,
-  file: File | Blob,
-  meta?: { title?: string; durationSeconds?: number; fileName?: string },
-): Promise<RecordingItem> {
-  return requestFormData<RecordingItem>(`/sessions/${sessionId}/recordings`, () => {
-    const form = new FormData()
-    const fileObj =
-      file instanceof File
-        ? file
-        : new File([file], meta?.fileName ?? `session-${sessionId}.webm`, {
-            type: file.type || 'video/webm',
-          })
-    form.append('file', fileObj)
-    if (meta?.title) form.append('title', meta.title)
-    if (meta?.durationSeconds != null) {
-      form.append('durationSeconds', String(Math.max(0, Math.round(meta.durationSeconds))))
-    }
-    return form
-  })
-}
-
-export function deleteRecording(id: string | number): Promise<void> {
-  return request<void>(`/recordings/${id}`, {
-    method: 'DELETE',
-  })
 }
 
 export function fetchSessionAttendances(
@@ -1064,6 +1000,28 @@ export function submitConsent(input: SubmitConsentInput): Promise<ConsentItem> {
 }
 
 // ---------------------------------------------------------------------------
+// Đồng thuận ghi hình & video trực tiếp (Consents & Video - FR-ORG-10 / FR-LIVE-01)
+// ---------------------------------------------------------------------------
+
+export function fetchSessionVideoToken(sessionId: number | string): Promise<AgoraTokenDto> {
+  return request<AgoraTokenDto>(`/sessions/${sessionId}/video-token`, {
+    method: 'POST',
+  })
+}
+
+export function startSessionRecording(sessionId: number | string): Promise<void> {
+  return request<void>(`/sessions/${sessionId}/recording/start`, {
+    method: 'POST',
+  })
+}
+
+export function stopSessionRecording(sessionId: number | string): Promise<void> {
+  return request<void>(`/sessions/${sessionId}/recording/stop`, {
+    method: 'POST',
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Thông báo in-app (Notifications - FR-ACA-11)
 // ---------------------------------------------------------------------------
 
@@ -1105,22 +1063,6 @@ export function createAssignment(input: CreateAssignmentInput): Promise<Assignme
       attachmentKey: input.attachmentKey ?? undefined,
       attachmentName: input.attachmentName ?? undefined,
     }),
-  })
-}
-
-export function updateAssignment(
-  id: string | number,
-  payload: UpdateAssignmentInput,
-): Promise<Assignment> {
-  return request<Assignment>(`/assignments/${id}`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  })
-}
-
-export function deleteAssignment(id: string | number): Promise<void> {
-  return request<void>(`/assignments/${id}`, {
-    method: 'DELETE',
   })
 }
 
@@ -1245,27 +1187,6 @@ export function fetchThreads(): Promise<ChatThread[]> {
   return request<ChatThread[]>('/conversations')
 }
 
-export function createConversation(payload: CreateConversationInput): Promise<ChatThread> {
-  return request<ChatThread>('/conversations', {
-    method: 'POST',
-    body: JSON.stringify({
-      name: payload.name?.trim() || undefined,
-      participantEmail: payload.participantEmail?.trim() || undefined,
-      participantId: payload.participantId ?? undefined,
-      participantIds: payload.participantIds ?? undefined,
-      classId: payload.classId ?? undefined,
-      group: payload.group ?? undefined,
-      initialMessage: payload.initialMessage?.trim() || undefined,
-    }),
-  })
-}
-
-export function markConversationRead(id: string | number): Promise<ChatThread | void> {
-  return request<ChatThread | void>(`/conversations/${id}/read`, {
-    method: 'PATCH',
-  })
-}
-
 export function fetchMessages(threadId: string): Promise<ChatMessage[]> {
   return request<ChatMessage[]>(`/conversations/${threadId}/messages`)
 }
@@ -1275,6 +1196,11 @@ export function sendThreadMessage(threadId: string, body: string): Promise<ChatM
     method: 'POST',
     body: JSON.stringify({ body }),
   })
+}
+
+/** Đánh dấu hội thoại đã đọc trên máy chủ (trả ThreadDto đã cập nhật). */
+export function markThreadReadRemote(threadId: string): Promise<ChatThread> {
+  return request<ChatThread>(`/conversations/${threadId}/read`, { method: 'PATCH' })
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,30 +1224,6 @@ export function fetchStudentAttendanceReport(
 ): Promise<StudentAttendanceReport> {
   return request<StudentAttendanceReport>(
     `/reports/attendance/students/${studentId}${buildDateQuery(from, to)}`,
-  )
-}
-
-export function exportClassAttendanceCsv(
-  classId: string | number,
-  from?: string,
-  to?: string,
-): Promise<void> {
-  return downloadAuthenticatedBlob(
-    `/reports/attendance/classes/${classId}/export${buildDateQuery(from, to)}`,
-    `diem-danh-lop-${classId}.csv`,
-  )
-}
-
-export function fetchClassGradeReport(
-  classId: string | number,
-): Promise<GradeReportDto> {
-  return request<GradeReportDto>(`/reports/grades/classes/${classId}`)
-}
-
-export function exportClassGradesCsv(classId: string | number): Promise<void> {
-  return downloadAuthenticatedBlob(
-    `/reports/grades/classes/${classId}/export`,
-    `bang-diem-lop-${classId}.csv`,
   )
 }
 

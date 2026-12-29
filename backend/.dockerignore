@@ -1,0 +1,6 @@
+target/
+data/
+*.db
+.gitignore
+Dockerfile
+docker-compose.yml

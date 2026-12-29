@@ -32,6 +32,23 @@ npm run dev
 
 Mở <http://localhost:5173>. Frontend gọi API qua proxy Vite `/api` → `http://localhost:8080`.
 
+### Chia sẻ qua mạng nội bộ (LAN Wi-Fi / Tailscale) có đầy đủ Camera, Mic & Share màn hình
+
+Trình duyệt yêu cầu `HTTPS` khi truy cập qua IP mạng nội bộ để mở WebRTC (Camera/Micro/Chia sẻ màn hình):
+
+```powershell
+# Bật tự động cả 3 dịch vụ (Backend 8080 + Vite HTTP 5173 + LAN HTTPS/WSS Gateway 5443)
+.\start-lan.ps1
+```
+
+Hoặc bật riêng cổng HTTPS/WSS nội bộ:
+
+```bash
+npm run lan:https
+```
+
+Máy khác cùng Wi-Fi truy cập `https://<IP-LAN>:5443` (chọn *Advanced → Proceed* ở lần đầu) để sử dụng đầy đủ gọi video EduZoom, chia sẻ màn hình và tải `EduZoomHelper.exe`.
+
 Nếu cổng 8080 bận:
 
 ```powershell
@@ -66,12 +83,24 @@ dùng `Student123!`. Danh sách đầy đủ ở `backend/README.md`.
 - **Tổng quan:** lớp đang dạy, việc cần làm, lịch hôm nay và tiến độ tuần từ dữ liệu thật.
 - **Lịch dạy:** `GET /sessions/week?date=`, chuyển tuần, hiển thị buổi live/đã hủy.
 - **Lớp học:** danh sách, tìm kiếm/lọc, tạo lớp, xem chi tiết lớp.
-- **Bài tập:** danh sách, trạng thái chấm, tiến độ nộp, số bài nộp muộn; backend có chấm điểm
-  và công bố điểm.
-- **Kho tài liệu:** metadata tệp từ `/materials` (chưa upload lên S3).
-- **Tin nhắn:** danh sách hội thoại, tải tin nhắn, gửi tin nhắn mới.
-- **Phòng học trực tuyến:** giao diện MVP (slide, chat, khảo sát, mic/camera/giơ tay);
-  danh sách người tham gia lấy từ API, video và bảng trắng vẫn là mô phỏng, chưa có WebRTC.
+- **Bài tập:** danh sách, trạng thái chấm, tiến độ nộp, số bài nộp muộn; backend có chấm điểm,
+  công bố điểm, nộp bài bằng tệp đính kèm.
+- **Thi trực tuyến:** ngân hàng câu hỏi theo tổ chức/môn, tạo đề (xáo trộn thứ tự câu theo từng
+  lượt làm bài khi bật shuffle), làm bài bấm giờ theo máy chủ (tự lưu nháp 30 giây, hết giờ tự nộp,
+  quá hạn không lưu thêm đáp án), tự chấm khách quan, chấm tự luận và công bố điểm.
+- **Gói dịch vụ & thanh toán:** danh mục `PLANS`, thuê bao, checkout + kích hoạt sandbox,
+  webhook cổng thanh toán có xác thực HMAC (`PAYMENT_WEBHOOK_SECRET`); tab "Gói dịch vụ" trong
+  Quản trị tổ chức hiển thị gói hiện tại và lịch sử giao dịch. Gói quá hạn chuyển chế độ chỉ đọc.
+- **Liên kết phụ huynh (PARENT_LINKS):** API liên kết phụ huynh–học sinh và xem theo tổ chức.
+- **Kho tài liệu:** upload/tải xuống thật qua `/materials` và `/api/files` (lưu local ở dev,
+  S3-compatible khi cấu hình `EDUROOM_STORAGE_PROVIDER=s3`); chặn đuôi file thực thi/script lạ.
+- **Tin nhắn:** danh sách hội thoại, tải tin nhắn (kèm đánh dấu đã đọc), gửi tin nhắn mới,
+  `PATCH /api/conversations/{id}/read`.
+- **Phòng học trực tuyến & EduZoom:**
+  - Gọi video/âm thanh thật qua **Agora RTC** (token chuẩn `AccessToken2` `007...` cấp từ backend, tự gia hạn khi sắp hết hạn, chế độ Lưới/Diễn giả, ghim Spotlight, chỉ báo âm lượng & chất lượng mạng, bộ chọn thiết bị Mic/Camera).
+  - **Chia sẻ màn hình `1080p` kèm lớp vẽ chú thích trực tiếp (`ScreenAnnotationOverlay`):** cả giáo viên và học sinh đều chia sẻ được màn hình; vẽ Bút, Highlight, Đường thẳng, Mũi tên, Khung chữ nhật, Elip, Con trỏ Laser, **`↶ Trước` / `↷ Sau` / `▶ Replay`** đồng bộ thời gian thực qua WebSocket `/ws/classroom`.
+  - **EduZoom Desktop Helper kiểu ppInk (`desktop-helper/` & `EduZoomHelper.exe`):** thanh vẽ nổi 32-bit ARGB trên Windows cho phép vẽ/highlight đè trực tiếp lên ứng dụng Desktop ngoài trình duyệt (Word, PDF, PowerPoint, VS Code…), có `↩ Trước` (`Ctrl+Z`), `↪ Sau` (`Ctrl+Y`), `▶ Replay`, `🧽 Tẩy`, tự đăng ký giao thức `eduzoom://` và hỗ trợ điều khiển chuột/phím từ xa an toàn khi học sinh bật **`🎮 ĐK: BẬT`** (`Ctrl+Shift+Q` dừng khẩn cấp). Đóng gói file độc lập không cần Python qua `desktop-helper\build-exe.ps1`.
+  - Bảng trắng đồng bộ WebSocket `/ws/classroom` và lưu trạng thái xuống DB, chat, khảo sát, điểm danh, giơ tay, ghi hình Agora Cloud Recording có cổng Consent BR-10 (profile `prod` từ chối nếu chưa cấu hình Agora). Slide bài giảng hiện vẫn hard-code phía frontend.
 - **Pháp lý P0 (SRS v1.2):** ngày sinh/nhóm tuổi khi đăng ký học sinh, đồng thuận ghi hình
   của người giám hộ theo tổ chức (học sinh dưới 16 không tự đồng ý được), cờ
   `allow_recording`/`allow_ai`/múi giờ/thời hạn lưu của tổ chức qua `PATCH /organizations/{id}/settings`.
@@ -87,12 +116,23 @@ dùng `Student123!`. Danh sách đầy đủ ở `backend/README.md`.
 ```bash
 # Backend
 cd backend
-./mvnw test          # 5 test class luồng nghiệp vụ (12 test)
+./mvnw test          # 10 test class luồng nghiệp vụ (44 test, gồm HardeningFlowTest)
 
 # Frontend
 npm run build        # tsc + vite build
 npm run lint         # oxlint
 ```
+
+## Biến môi trường bắt buộc khi lên production
+
+- `EDUROOM_JWT_SECRET` (≥32 ký tự): profile `prod` **từ chối khởi động** nếu dùng secret mẫu/thiếu.
+- `SEED_ENABLED=false` (mặc định): chỉ đặt `true` khi cần nạp dữ liệu mẫu lần đầu; dev tự bật seed.
+- `PAYMENT_WEBHOOK_SECRET`: ký HMAC cho webhook thanh toán
+  (`hex(HmacSHA256(secret, "paymentId.STATUS.transactionRef"))`, header `X-EduRoom-Signature`);
+  chưa đặt thì webhook ngoài sandbox bị từ chối.
+- Agora (`AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `AGORA_CUSTOMER_ID/SECRET` + cấu hình lưu ghi hình),
+  SMTP (`SMTP_*`, `EDUROOM_MAIL_ENABLED=true`), S3 (`EDUROOM_STORAGE_PROVIDER=s3` + khóa/bucket):
+  thiếu ở prod thì tính năng tương ứng bị chặn thay vì âm thầm fallback.
 
 ## Phạm vi hiện tại
 
@@ -108,20 +148,23 @@ timezone/cờ ghi hình/AI/thời hạn lưu), lớp và ghi danh, buổi học 
 điểm, kho tài liệu (metadata), việc cần làm, hội thoại, khảo sát, thông báo in-app,
 nhật ký kiểm toán.
 
-Chưa triển khai (theo lộ trình Giai đoạn 2–4 của SRS): thi trực tuyến
-(QUESTIONS/EXAMS/EXAM_ATTEMPTS/EXAM_ANSWERS), gói dịch vụ/thanh toán
-(PLANS/SUBSCRIPTIONS/PAYMENTS), bảng trắng backend/EDB, ghi hình thật lên S3 và job xóa
-hết hạn, gửi email thật cho thông báo, liên kết phụ huynh–học sinh (PARENT_LINKS),
-WebRTC SFU và bảng trắng realtime, WebSocket cho chat/poll (hiện dùng polling),
-Flyway migration có phiên bản.
+Chưa triển khai hoàn chỉnh (theo lộ trình Giai đoạn 2–4 của SRS): bảng `RECORDINGS` riêng
+và giao diện xem lại ghi hình (hiện trạng thái ghi hình lưu phẳng trên buổi học),
+breakout room, trợ lý AI (tóm tắt/chấm tự luận — mới có cổng Consent), phòng vật lý/hybrid,
+thanh toán thật qua cổng ngoài (hiện sandbox + webhook HMAC, chờ cấu hình nhà cung cấp),
+tự động xóa ghi hình hết hạn, WebRTC SFU tự dựng (hiện dùng Agora), Flyway migration có
+phiên bản (vẫn `ddl-auto: update`), Redis, bộ chọn chuyển đổi đa tổ chức trên UI,
+tạo hội thoại mới, tải slide bài giảng lên, và test tự động cho frontend.
 
 ## Cấu trúc
 
 ```
 Edu_Room/
-├── src/                 # React app: api/client.ts, pages, components, styles
-├── backend/             # Spring Boot API (xem backend/README.md)
-├── public/
+├── src/                 # React app: api/client.ts, pages, components (VideoConference, ScreenAnnotationOverlay), styles
+├── backend/             # Spring Boot API + Agora AccessToken2 + WebSocket realtime hub
+├── desktop-helper/      # EduZoom Desktop Helper (ppInk-style Win32 annotator + build-exe.ps1)
+├── scripts/             # LAN HTTPS + WSS reverse proxy (lan-https-proxy.mjs)
+├── public/              # Tài nguyên tĩnh & EduZoomHelper.exe (sau khi chạy build-exe.ps1)
 └── package.json
 ```
 

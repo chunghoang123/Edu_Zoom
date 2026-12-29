@@ -53,13 +53,18 @@ Swagger UI: <http://localhost:8080/swagger-ui.html> (đổi cổng theo `SERVER_
 ./mvnw test
 ```
 
-Có 5 test class luồng nghiệp vụ (12 test) chạy trên H2 in-memory:
+Có 10 test class luồng nghiệp vụ (44 test) chạy trên H2 in-memory:
 
 - `AuthAndClassFlowTest`: đăng nhập → xem lớp → đăng ký học sinh → ghi danh → tạo bài tập → nộp bài → chấm điểm; học sinh không tạo được lớp (403).
 - `BusinessRulesFlowTest`: kiểm tra quy tắc MVP — quyền theo tổ chức, điểm danh, công bố điểm và các ràng buộc nghiệp vụ chính.
 - `SessionAndPollFlowTest`: lịch tuần & trạng thái phòng LIVE → tạo khảo sát/bầu chọn (bầu lần hai bị từ chối) → bật ghi hình bị chặn khi thiếu đồng thuận BR-10 → bắt đầu/kết thúc buổi học.
 - `SecurityAndReportFlowTest`: mời thành viên không leo thang quyền toàn cục, `@PreAuthorize` trả 403 đúng chuẩn, báo cáo điểm danh theo tổ chức, phụ huynh chưa liên kết thấy 0 lớp.
 - `P0LegalFlowTest` (SRS v1.2): ngày sinh/nhóm tuổi khi đăng ký, Consent người giám hộ theo tổ chức + ghi hộ chỉ org-ADMIN, cờ ghi hình/AI của tổ chức, thông báo in-app cho sự kiện lớp.
+- `CoreFoundationFlowTest`: upload/download + query-token allowlist, audit diff/CSV/email outbox, rate-limit.
+- `EduZoomFlowTest`: video-token theo quyền tham gia, recording theo consent/cờ tổ chức, Agora AccessToken2, whiteboard REST.
+- `NewModulesFlowTest`: parent-link/subject/plans/payment sandbox/admin-users, thi trực tuyến, material/submission nhị phân.
+- `RealtimeSecurityTest`: bắt tay WebSocket 400/401/403/404, tải file theo ACL owner/org/session.
+- `HardeningFlowTest`: token của tài khoản bị khóa bị từ chối ngay, consent khác tổ chức không mở được ghi hình, webhook chưa cấu hình secret bị 401, sandbox-confirm bắt buộc khai báo `success`, gói quá hạn chỉ đọc, email reset vào outbox, chặn upload `.exe`, đánh dấu đã đọc hội thoại, xáo trộn đề theo lượt + chặn lưu sau hết giờ.
 
 ## Chạy bằng Docker (PostgreSQL)
 
@@ -69,7 +74,7 @@ BACKEND_PORT=18080 docker compose up --build   # nếu cổng 8080 bận
 docker compose down -v             # dừng và xoá dữ liệu mẫu
 ```
 
-Biến môi trường chính: `SPRING_DATASOURCE_*` (chỉ đặt khi không dùng compose), `EDUROOM_JWT_SECRET` (**bắt buộc đổi khi triển khai thật**, tối thiểu 32 ký tự), `SEED_ENABLED` (mặc định `true` ở dev, `false` ở prod nếu không đặt trong compose), `CORS_ALLOWED_ORIGINS`.
+Biến môi trường chính: `SPRING_DATASOURCE_*` (chỉ đặt khi không dùng compose), `EDUROOM_JWT_SECRET` (**bắt buộc đặt khi triển khai thật**, tối thiểu 32 ký tự — profile `prod` từ chối khởi động nếu dùng secret mẫu), `SEED_ENABLED` (mặc định `false`; profile `dev` tự bật `true`, compose mặc định `false` — chỉ đặt `true` khi cần dữ liệu mẫu lần đầu), `PAYMENT_WEBHOOK_SECRET` (ký HMAC webhook thanh toán), `CORS_ALLOWED_ORIGINS`.
 
 ## API chính
 
@@ -87,6 +92,12 @@ Biến môi trường chính: `SPRING_DATASOURCE_*` (chỉ đặt khi không dù
 | Khảo sát | `POST /api/sessions/{id}/polls`, `GET /api/polls/{id}`, `POST /api/polls/{id}/votes` |
 | Đồng thuận & kiểm toán | `POST /api/consents` (người giám hộ cho trẻ <16; org-ADMIN ghi hộ bằng `subjectUserId` + `organizationId`), `GET /api/consents/mine`, `GET /api/consents/organization/{id}` (org-ADMIN của tổ chức hoặc ADMIN hệ thống), `GET /api/audit-logs` + `GET /api/audit-logs/export` (ADMIN hệ thống mọi phạm vi; org-ADMIN chỉ với `organizationId` của tổ chức mình quản lý) |
 | Thông báo | `GET /api/notifications?unreadOnly=`, `GET /api/notifications/unread-count`, `PATCH /api/notifications/{id}/read`, `PATCH /api/notifications/read-all` |
+| Thi trực tuyến | `GET/POST /api/questions`, `GET/POST/PUT/PATCH/DELETE /api/exams`, `POST /api/exams/{id}/attempts`, `PUT /api/exam-attempts/{id}/answers`, `POST /api/exam-attempts/{id}/submit`, `PATCH /api/exam-attempts/{id}/grade` |
+| Gói & thanh toán | `GET /api/plans`, `GET /api/organizations/{orgId}/subscription`, `POST .../checkout`, `POST /api/payments/{id}/sandbox-confirm` (bắt buộc `success`), `POST .../activate`, `GET .../payments`, `POST /api/payments/webhook/{provider}` (header `X-EduRoom-Signature`) |
+| Môn học & phụ huynh | `GET/POST /api/organizations/{orgId}/subjects`, `PATCH/DELETE /api/subjects/{id}`, `GET/POST/PATCH/DELETE /api/parent-links` |
+| Tệp | `POST /api/files/upload` (allowlist đuôi: ảnh/pdf/video/tài liệu Office...), `GET /api/files/download` |
+| Video & bảng trắng | `POST /api/sessions/{id}/video-token`, `POST /api/sessions/{id}/recording/start|stop`, `GET/PUT /api/sessions/{id}/whiteboard`, `POST .../whiteboard/snapshot`, WebSocket `/ws/classroom` |
+| Hội thoại | `PATCH /api/conversations/{id}/read` đánh dấu đã đọc |
 
 Quy ước lỗi thống nhất: `{ "code": "...", "message": "...", "fieldErrors": {...} | null }`.
 
@@ -106,12 +117,12 @@ src/main/java/com/eduroom/backend/
 
 ## Phạm vi MVP và phần còn lại theo SRS
 
-**Đã có ở MVP này:** xác thực JWT + refresh xoay vòng (kèm quên/đặt lại/đổi mật khẩu), ngày sinh và xác minh nhóm tuổi khi đăng ký học sinh, RBAC theo vai trò và theo tổ chức, tổ chức (kèm cài đặt timezone/cờ ghi hình/AI/thời hạn lưu)/khóa học/lớp/ghi danh, buổi học + điểm danh thủ công & tự động + hủy buổi, báo cáo điểm danh, đồng thuận ghi hình theo tổ chức và người giám hộ (BR-10), bài tập/nộp/chấm/công bố điểm, kho tài liệu (mới lưu metadata), việc cần làm, hội thoại + chat, khảo sát, thông báo trong ứng dụng cho sự kiện lớp, nhật ký kiểm toán, OpenAPI.
+**Đã có ở MVP này:** xác thực JWT + refresh xoay vòng (kèm quên/đặt lại mật khẩu có gửi email, đổi mật khẩu; access token của tài khoản bị khóa/xóa bị từ chối ngay), ngày sinh và xác minh nhóm tuổi khi đăng ký học sinh, RBAC theo vai trò và theo tổ chức, tổ chức (kèm cài đặt timezone/cờ ghi hình/AI/thời hạn lưu)/môn học/khóa học/lớp/ghi danh, buổi học + điểm danh thủ công & tự động + hủy buổi, báo cáo điểm danh, đồng thuận ghi hình theo tổ chức và người giám hộ (BR-10), bài tập/nộp tệp/chấm/công bố điểm, kho tài liệu + kho tệp nhị phân (local/S3, allowlist đuôi file), việc cần làm, hội thoại + chat, khảo sát, thông báo in-app, **thi trực tuyến** (ngân hàng câu hỏi, xáo trộn theo lượt, tự chấm/chấm tự luận/công bố), **gói dịch vụ/thanh toán sandbox + webhook HMAC**, **liên kết phụ huynh–học sinh (PARENT_LINKS)**, phòng học trực tuyến qua **WebSocket `/ws/classroom`** (chat/bảng trắng/poll/điểm danh) và **Agora** (token + Cloud Recording có cổng consent), nhật ký kiểm toán, OpenAPI (tắt ở prod qua `springdoc.*.enabled=false`).
 
-**Chưa làm (đúng lộ trình phân giai đoạn của SRS v1.2 — 34 bảng lõi + 3 bảng mở rộng):**
+**Chưa làm hoàn chỉnh (đúng lộ trình phân giai đoạn của SRS v1.2 — 34 bảng lõi + 3 bảng mở rộng):**
 
-- WebSocket thời gian thực cho chat/bảng trắng/poll — hiện giao diện lấy trạng thái phòng học qua `GET /api/sessions/{id}/state` (polling).
-- WebRTC SFU (Mediasoup/Janus) cho video thật; Redis cache/khóa phân tán; lưu nội dung tệp và ghi hình lên S3-compatible storage (hiện chỉ lưu metadata + dung lượng).
-- Phân hệ thi trực tuyến (QUESTIONS/EXAMS/EXAM_ATTEMPTS/EXAM_ANSWERS) và gói dịch vụ/thanh toán (PLANS/SUBSCRIPTIONS/PAYMENTS); AI tóm tắt/chấm bài, API_KEYS/WEBHOOKS; liên kết phụ huynh–học sinh (PARENT_LINKS, GĐ2); gửi email thật cho thông báo (đợt này chỉ kênh IN_APP); job xóa ghi hình hết hạn theo `recordingRetentionDays`.
+- Bảng `RECORDINGS` riêng + phát lại ghi hình và job xóa hết hạn theo `recordingRetentionDays` (hiện trạng thái ghi hình lưu phẳng trên buổi học; file ghi hình do Agora Cloud Recording lưu vào storage đã cấu hình).
+- WebRTC SFU tự dựng (Mediasoup/Janus) — hiện dùng Agora qua adapter; Redis cache/state phòng phân tán (hub WebSocket hiện giữ state trong bộ nhớ tiến trình).
+- AI tóm tắt/chấm bài, API_KEYS/WEBHOOKS cho tích hợp ngoài; vật lý/hybrid (ROOMS), breakout room; gửi email thật cho thông báo sự kiện (hiện kênh IN_APP + email đặt lại mật khẩu khi bật SMTP).
 - Migration cơ sở dữ liệu có phiên bản (Flyway) thay cho `ddl-auto: update` + script `db/dev-migration.sql` cho DB dev cũ; JWT HS256 tự cài cho MVP — production nên chuyển sang thư viện JOSE chuẩn và xoay khóa định kỳ.
-- Frontend đã nối API thật cho đăng nhập/đăng ký (kèm ngày sinh)/quên mật khẩu, tổng quan, lịch dạy, lớp học, bài tập, kho tài liệu, tin nhắn và chuông thông báo. Phòng học trực tuyến lấy danh sách người tham gia từ API, nhưng slide/bảng trắng/video vẫn là mô phỏng frontend và chưa có WebRTC.
+- Frontend: slide bài giảng còn hard-code (chưa có tải slide lên), chưa có bộ chọn chuyển đổi đa tổ chức và tạo hội thoại mới, chưa có test tự động phía frontend.

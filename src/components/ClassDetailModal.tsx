@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Icon } from './Icon'
 import { md3AccentFor, md3GradientFor } from './classGradient'
 import {
@@ -73,12 +73,51 @@ export function ClassDetailModal({
   onReloadData: () => Promise<void>
   onNotify: (message: string) => void
 }) {
+  if (!open || !item) return null
+  return (
+    <ClassDetailModalContent
+      key={item.id}
+      item={item}
+      user={user}
+      onClose={onClose}
+      onEnterSession={onEnterSession}
+      onOpenMessages={onOpenMessages}
+      onOpenSchedule={onOpenSchedule}
+      onReloadData={onReloadData}
+      onNotify={onNotify}
+    />
+  )
+}
+
+function ClassDetailModalContent({
+  item,
+  user,
+  onClose,
+  onEnterSession,
+  onOpenMessages,
+  onOpenSchedule,
+  onReloadData,
+  onNotify,
+}: {
+  item: ClassItem
+  user: AuthUser
+  onClose: () => void
+  onEnterSession: (sessionId: string | number | null, cls: ClassItem) => void
+  onOpenMessages: () => void
+  onOpenSchedule: () => void
+  onReloadData: () => Promise<void>
+  onNotify: (message: string) => void
+}) {
+  const canManage =
+    user.role === 'ADMIN' || user.role === 'TEACHER' || user.role === 'ASSISTANT'
+  const canDelete = user.role === 'ADMIN' || user.role === 'TEACHER'
+
   const [tab, setTab] = useState<DetailTab>('overview')
   const [sessions, setSessions] = useState<SessionItem[]>([])
-  const [loadingSessions, setLoadingSessions] = useState(false)
+  const [loadingSessions, setLoadingSessions] = useState(true)
 
   const [students, setStudents] = useState<ClassStudent[]>([])
-  const [loadingStudents, setLoadingStudents] = useState(false)
+  const [loadingStudents, setLoadingStudents] = useState(canManage)
   const [enrollEmail, setEnrollEmail] = useState('')
   const [enrolling, setEnrolling] = useState(false)
   const [removingStudentId, setRemovingStudentId] = useState<number | null>(null)
@@ -91,77 +130,61 @@ export function ClassDetailModal({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deletingClass, setDeletingClass] = useState(false)
 
-  const canManage =
-    user.role === 'ADMIN' || user.role === 'TEACHER' || user.role === 'ASSISTANT'
-  const canDelete = user.role === 'ADMIN' || user.role === 'TEACHER'
-
-  const loadSessions = useCallback(async (classId: string) => {
-    setLoadingSessions(true)
-    try {
-      const list = await fetchClassSessions(classId)
-      setSessions(list)
-    } catch {
-      setSessions([])
-    } finally {
-      setLoadingSessions(false)
-    }
-  }, [])
-
-  const loadStudents = useCallback(async (classId: string) => {
-    setLoadingStudents(true)
-    try {
-      const list = await fetchClassStudents(classId)
-      setStudents(list)
-    } catch {
-      setStudents([])
-    } finally {
-      setLoadingStudents(false)
-    }
-  }, [])
-
-  const loadReport = useCallback(async (classId: string, from?: string, to?: string) => {
-    setLoadingReport(true)
-    try {
-      const data = await fetchClassAttendanceReport(
-        classId,
-        from || undefined,
-        to || undefined,
-      )
-      setReport(data)
-    } catch (error) {
-      setReport(null)
-      onNotify(
-        error instanceof ApiError ? error.message : 'Không tải được báo cáo điểm danh.',
-      )
-    } finally {
-      setLoadingReport(false)
-    }
-  }, [onNotify])
-
   useEffect(() => {
-    if (!open || !item) return
-    setTab('overview')
-    setConfirmDelete(false)
-    setEnrollEmail('')
-    setReportFrom('')
-    setReportTo('')
-    setReport(null)
-    void loadSessions(item.id)
+    let cancelled = false
+    fetchClassSessions(item.id)
+      .then((list) => {
+        if (!cancelled) setSessions(list)
+      })
+      .catch(() => {
+        if (!cancelled) setSessions([])
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSessions(false)
+      })
+
     if (canManage) {
-      void loadStudents(item.id)
-    } else {
-      setStudents([])
+      fetchClassStudents(item.id)
+        .then((list) => {
+          if (!cancelled) setStudents(list)
+        })
+        .catch(() => {
+          if (!cancelled) setStudents([])
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingStudents(false)
+        })
     }
-  }, [open, item, canManage, loadSessions, loadStudents])
+
+    return () => {
+      cancelled = true
+    }
+  }, [item.id, canManage])
 
   useEffect(() => {
-    if (!open || !item || tab !== 'report') return
-    void loadReport(item.id, reportFrom, reportTo)
-  }, [open, item, tab, reportFrom, reportTo, loadReport])
+    if (tab !== 'report') return
+    let cancelled = false
+    fetchClassAttendanceReport(item.id, reportFrom || undefined, reportTo || undefined)
+      .then((data) => {
+        if (!cancelled) setReport(data)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setReport(null)
+          onNotify(
+            error instanceof ApiError ? error.message : 'Không tải được báo cáo điểm danh.',
+          )
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingReport(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [item.id, tab, reportFrom, reportTo, onNotify])
 
-  const dialogRef = useDialogFocus(open, onClose)
-
-  if (!open || !item) return null
+  const dialogRef = useDialogFocus(true, onClose)
 
   const liveSession = sessions.find((s) => s.status === 'LIVE') ?? null
 
@@ -326,7 +349,10 @@ export function ClassDetailModal({
               type="button"
               aria-pressed={tab === 'report'}
               className={tab === 'report' ? 'is-active' : ''}
-              onClick={() => setTab('report')}
+              onClick={() => {
+                setLoadingReport(true)
+                setTab('report')
+              }}
             >
               <Icon name="bar_chart" size={13}  /> Điểm danh
             </button>
@@ -532,7 +558,10 @@ export function ClassDetailModal({
                   <input
                     type="date"
                     value={reportFrom}
-                    onChange={(event) => setReportFrom(event.target.value)}
+                    onChange={(event) => {
+                      setLoadingReport(true)
+                      setReportFrom(event.target.value)
+                    }}
                   />
                 </label>
                 <label>
@@ -540,7 +569,10 @@ export function ClassDetailModal({
                   <input
                     type="date"
                     value={reportTo}
-                    onChange={(event) => setReportTo(event.target.value)}
+                    onChange={(event) => {
+                      setLoadingReport(true)
+                      setReportTo(event.target.value)
+                    }}
                   />
                 </label>
               </div>

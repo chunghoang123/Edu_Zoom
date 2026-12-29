@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.eduroom.backend.config.BackendProperties;
+import com.eduroom.backend.mail.EmailService;
 import com.eduroom.backend.repository.PasswordResetTokenRepository;
 import com.eduroom.backend.repository.RefreshTokenRepository;
 import com.eduroom.backend.repository.UserRepository;
@@ -66,6 +67,9 @@ class SecurityAndReportFlowTest {
     @Autowired
     private OrganizationService organizationService;
 
+    @Autowired
+    private EmailService emailService;
+
     @Test
     void securityFixes_orgAdminNoGlobalEscalation_403OnAuditLogs_parentRestricted_prodHidesResetToken()
             throws Exception {
@@ -122,7 +126,7 @@ class SecurityAndReportFlowTest {
         MockEnvironment prodEnv = new MockEnvironment().withProperty("spring.profiles.active", "prod");
         prodEnv.setActiveProfiles("prod");
         AuthService prodAuthService = new AuthService(userRepository, refreshTokenRepository, resetTokenRepository,
-                passwordEncoder, jwtService, properties, auditService, organizationService, prodEnv);
+                passwordEncoder, jwtService, properties, auditService, organizationService, prodEnv, emailService);
         AuthService.PasswordResetResponse prodResp = prodAuthService.requestPasswordReset("sec.teacher@eduroom.vn");
         assertThat(prodResp.resetToken()).isNull();
     }

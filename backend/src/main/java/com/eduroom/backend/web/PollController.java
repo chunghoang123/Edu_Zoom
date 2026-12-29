@@ -56,4 +56,10 @@ public class PollController {
     public PollService.PollDto vote(@PathVariable long pollId, @Valid @RequestBody VoteRequest request) {
         return pollService.vote(pollId, CurrentUser.require(), request.optionId());
     }
+
+    @PostMapping("/api/polls/{pollId}/close")
+    @Operation(summary = "Đóng khảo sát đang mở (giáo viên của lớp/quản trị)")
+    public PollService.PollDto close(@PathVariable long pollId) {
+        return pollService.close(pollId, CurrentUser.require());
+    }
 }

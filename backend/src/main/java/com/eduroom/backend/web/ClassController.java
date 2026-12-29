@@ -8,7 +8,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
+import java.time.LocalDate;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -39,17 +39,23 @@ public class ClassController {
             @NotBlank(message = "Lớp không được để trống") String grade,
             @NotBlank(message = "Giờ học không được để trống") String time,
             String schedule,
-            @Min(value = 1, message = "Sĩ số tối đa phải lớn hơn 0") @Max(500) Integer capacity) {
+            @Min(value = 1, message = "Sĩ số tối đa phải lớn hơn 0") @Max(500) Integer capacity,
+            Long organizationId,
+            Long courseId,
+            String mode,
+            LocalDate startsOn) {
     }
 
     public record UpdateClassRequest(
             String title, String subject, String grade, String time, String schedule,
             @Min(value = 1, message = "Sĩ số tối đa phải lớn hơn 0") @Max(500) Integer capacity,
             @Min(0) @Max(100) Integer progress,
-            String status) {
+            String status,
+            String mode,
+            LocalDate startsOn) {
     }
 
-    public record EnrollRequest(@NotNull(message = "Thiếu studentId") Long studentId) {
+    public record EnrollRequest(Long studentId, String studentEmail) {
     }
 
     @GetMapping
@@ -58,13 +64,13 @@ public class ClassController {
             @RequestParam(required = false) String status,
             @RequestParam(name = "q", required = false) String q,
             @RequestParam(name = "search", required = false) String search) {
-        return classService.list(status, q != null ? q : search);
+        return classService.list(CurrentUser.require(), status, q != null ? q : search);
     }
 
     @GetMapping("/{id}")
     @Operation(summary = "Chi tiết một lớp học")
     public ClassService.ClassDto get(@PathVariable long id) {
-        return classService.get(id);
+        return classService.get(CurrentUser.require(), id);
     }
 
     @PostMapping
@@ -73,7 +79,8 @@ public class ClassController {
     public ClassService.ClassDto create(@Valid @RequestBody CreateClassRequest request) {
         return classService.create(CurrentUser.require(), new ClassService.CreateClassCommand(
                 request.title(), request.subject(), request.grade(), request.time(),
-                request.schedule(), request.capacity()));
+                request.schedule(), request.capacity(), request.organizationId(), request.courseId(),
+                request.mode(), request.startsOn()));
     }
 
     @PutMapping("/{id}")
@@ -81,7 +88,7 @@ public class ClassController {
     public ClassService.ClassDto update(@PathVariable long id, @Valid @RequestBody UpdateClassRequest request) {
         return classService.update(id, CurrentUser.require(), new ClassService.UpdateClassCommand(
                 request.title(), request.subject(), request.grade(), request.time(), request.schedule(),
-                request.capacity(), request.progress(), request.status()));
+                request.capacity(), request.progress(), request.status(), request.mode(), request.startsOn()));
     }
 
     @DeleteMapping("/{id}")
@@ -93,9 +100,9 @@ public class ClassController {
 
     @PostMapping("/{id}/enrollments")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Ghi danh một học sinh vào lớp")
+    @Operation(summary = "Ghi danh một học sinh vào lớp (theo studentId hoặc studentEmail)")
     public ClassService.StudentDto enroll(@PathVariable long id, @Valid @RequestBody EnrollRequest request) {
-        return classService.enroll(id, CurrentUser.require(), request.studentId());
+        return classService.enroll(id, CurrentUser.require(), request.studentId(), request.studentEmail());
     }
 
     @DeleteMapping("/{id}/enrollments/{studentId}")
@@ -106,8 +113,8 @@ public class ClassController {
     }
 
     @GetMapping("/{id}/students")
-    @Operation(summary = "Danh sách học sinh của lớp")
+    @Operation(summary = "Danh sách học sinh của lớp (giáo viên/quản trị tổ chức)")
     public List<ClassService.StudentDto> students(@PathVariable long id) {
-        return classService.students(id);
+        return classService.students(id, CurrentUser.require());
     }
 }

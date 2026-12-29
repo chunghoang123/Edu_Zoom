@@ -3,6 +3,8 @@ package com.eduroom.backend.domain;
 import com.eduroom.backend.common.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
@@ -19,6 +21,10 @@ import java.time.LocalDateTime;
         uniqueConstraints = @UniqueConstraint(columnNames = {"session_id", "user_id"}))
 public class Attendance extends BaseEntity {
 
+    public enum Status {
+        PRESENT, LATE, ABSENT, EXCUSED
+    }
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "session_id", nullable = false)
     private ClassSession session;
@@ -33,6 +39,10 @@ public class Attendance extends BaseEntity {
     @Column(name = "left_at")
     private LocalDateTime leftAt;
 
+    /** Thời điểm bắt đầu lượt vào hiện tại (để cộng dồn thời lượng chính xác khi vào/ra nhiều lần). */
+    @Column(name = "last_joined_at")
+    private LocalDateTime lastJoinedAt;
+
     @Column(name = "hand_raised", nullable = false)
     private boolean handRaised = false;
 
@@ -42,7 +52,31 @@ public class Attendance extends BaseEntity {
     @Column(name = "camera_on", nullable = false)
     private boolean cameraOn = false;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "attendance_status", nullable = false, length = 20)
+    private Status status = Status.PRESENT;
+
+    /** Tổng thời lượng đã ở trong buổi học, cộng dồn qua các lần vào/ra. */
+    @Column(name = "duration_seconds", nullable = false)
+    private long durationSeconds = 0;
+
     public Attendance() {
+    }
+
+    public Status getStatus() {
+        return status;
+    }
+
+    public void setStatus(Status status) {
+        this.status = status;
+    }
+
+    public long getDurationSeconds() {
+        return durationSeconds;
+    }
+
+    public void setDurationSeconds(long durationSeconds) {
+        this.durationSeconds = durationSeconds;
     }
 
     public ClassSession getSession() {
@@ -67,6 +101,14 @@ public class Attendance extends BaseEntity {
 
     public void setJoinedAt(LocalDateTime joinedAt) {
         this.joinedAt = joinedAt;
+    }
+
+    public LocalDateTime getLastJoinedAt() {
+        return lastJoinedAt;
+    }
+
+    public void setLastJoinedAt(LocalDateTime lastJoinedAt) {
+        this.lastJoinedAt = lastJoinedAt;
     }
 
     public LocalDateTime getLeftAt() {
