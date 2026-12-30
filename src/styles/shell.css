@@ -55,10 +55,20 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
+  padding: 4px;
   color: #ffffff;
-  background: linear-gradient(135deg, #00c282 0%, #009463 100%);
-  border-radius: 11px;
-  box-shadow: 0 8px 20px rgba(0, 168, 112, 0.32);
+  background: #ffffff;
+  border: 1px solid rgba(15, 30, 22, 0.08);
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(15, 38, 70, 0.16);
+  overflow: hidden;
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-copy {

@@ -18,7 +18,7 @@ const TODAY_ISO = new Date().toISOString().slice(0, 10)
 const modeCopy: Record<Mode, { eyebrow: string; title: string; description: string }> = {
   login: {
     eyebrow: 'Chào mừng trở lại',
-    title: 'Đăng nhập EduRoom',
+    title: 'Đăng nhập EduZoom',
     description: 'Tiếp tục không gian dạy, học và đồng hành cùng nhà trường.',
   },
   register: {
@@ -159,10 +159,10 @@ export function AuthPage({
       <aside className="auth-hero">
         <div className="auth-brand">
           <span className="brand-mark">
-            <Icon name="school" size={23}  />
+            <img src="/eduzoom-icon.png" alt="EduZoom" />
           </span>
           <span>
-            <strong>EduRoom</strong>
+            <strong>EduZoom</strong>
             <small>Learning workspace</small>
           </span>
         </div>
@@ -204,8 +204,10 @@ export function AuthPage({
       <main className="auth-main">
         <div className="auth-card">
           <div className="auth-mobile-brand">
-            <span className="brand-mark"><Icon name="school" size={20}  /></span>
-            <strong>EduRoom</strong>
+            <span className="brand-mark">
+              <img src="/eduzoom-icon.png" alt="EduZoom" />
+            </span>
+            <strong>EduZoom</strong>
           </div>
 
           <div className="auth-heading">

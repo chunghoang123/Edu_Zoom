@@ -157,18 +157,14 @@ export function Sidebar({
             type="button"
             className="brand"
             onClick={() => navigate(isAdmin ? 'admin' : 'dashboard')}
-            aria-label={`EduRoom - ${brandSubtitle}`}
+            aria-label={`EduZoom - ${brandSubtitle}`}
           >
             <span className="brand-mark">
-              {isAdmin ? (
-                <Icon name="verified_user" size={21}  />
-              ) : (
-                <Icon name="school" size={21}  />
-              )}
+              <img src="/eduzoom-icon.png" alt="EduZoom" />
             </span>
             <span className="brand-copy">
-              <strong>EduRoom</strong>
-              <small>ClassIn · {brandSubtitle}</small>
+              <strong>EduZoom</strong>
+              <small>{brandSubtitle}</small>
             </span>
           </button>
           <button type="button" className="sidebar-close" onClick={onClose} aria-label="Đóng menu">
