@@ -1,0 +1,76 @@
+# Chạy trọn bộ EduZoom (PostgreSQL + Spring Boot Backend + Nginx Frontend) bằng Docker.
+# Cách dùng:
+#   1. Copy .env.example thành .env và điền các biến môi trường thật (JWT, Agora, NVIDIA AI).
+#   2. Chạy: docker compose up -d --build
+#   3. Mở trình duyệt: http://localhost:${FRONTEND_PORT:-80}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-eduroom}
+      POSTGRES_USER: ${POSTGRES_USER:-eduroom}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-eduroom_change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-eduroom} -d ${POSTGRES_DB:-eduroom}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-eduroom}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-eduroom}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-eduroom_change_me}
+      EDUROOM_JWT_SECRET: ${EDUROOM_JWT_SECRET:-change-this-to-a-long-random-secret-key-at-least-32-chars}
+      SEED_ENABLED: "${SEED_ENABLED:-false}"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:*,https://localhost:*,https://eduzoom.io.vn,https://*.eduzoom.io.vn,https://*.amplifyapp.com}
+      EDUROOM_AGORA_APP_ID: ${EDUROOM_AGORA_APP_ID:-}
+      EDUROOM_AGORA_APP_CERTIFICATE: ${EDUROOM_AGORA_APP_CERTIFICATE:-}
+      EDUROOM_AI_BASE_URL: ${EDUROOM_AI_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      EDUROOM_AI_API_KEY: ${EDUROOM_AI_API_KEY:-}
+      EDUROOM_AI_MODEL: ${EDUROOM_AI_MODEL:-qwen/qwen4-35b-a3b}
+    volumes:
+      - uploads_data:/app/data/uploads
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      start_period: 35s
+      retries: 5
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-/api}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-80}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  pgdata:
+  uploads_data:
