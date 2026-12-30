@@ -66,6 +66,26 @@ interface ScreenAnnotationOverlayProps {
 
 const ANNOTATE_COLORS = ['#ff4d4f', '#facc15', '#22c55e', '#38bdf8', '#ffffff']
 
+function getVideoContentBox(
+  containerEl: HTMLDivElement | null,
+  rect: DOMRect,
+): { ox: number; oy: number; drawW: number; drawH: number } {
+  const video = containerEl?.parentElement?.querySelector('video')
+  if (!video || !video.videoWidth || !video.videoHeight || rect.width <= 0 || rect.height <= 0) {
+    return { ox: 0, oy: 0, drawW: rect.width, drawH: rect.height }
+  }
+  const containerRatio = rect.width / rect.height
+  const videoRatio = video.videoWidth / video.videoHeight
+  if (containerRatio > videoRatio) {
+    const drawH = rect.height
+    const drawW = drawH * videoRatio
+    return { ox: (rect.width - drawW) / 2, oy: 0, drawW, drawH }
+  }
+  const drawW = rect.width
+  const drawH = drawW / videoRatio
+  return { ox: 0, oy: (rect.height - drawH) / 2, drawW, drawH }
+}
+
 function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Pick<ScreenAnnotationStroke, 'tool' | 'color' | 'width' | 'points'>,
@@ -144,25 +164,16 @@ function drawStroke(
 export function ScreenAnnotationOverlay({
   strokes,
   canAnnotate,
-  canRemoteControl = false,
-  canUndo,
-  canRedo = false,
-  isReplaying = false,
   defaultTool = 'pen',
   authorId,
   authorName,
   remoteLaser = null,
   onAddStroke,
-  onUndo,
-  onRedo,
-  onReplay,
-  onClear,
   onLaserMove,
   onRemoteControl,
 }: ScreenAnnotationOverlayProps) {
-  const [tool, setTool] = useState<AnnotationTool>(defaultTool)
-  const [color, setColor] = useState<string>(ANNOTATE_COLORS[0])
-  const [toolbarOpen, setToolbarOpen] = useState(true)
+  const tool: AnnotationTool = defaultTool
+  const color = ANNOTATE_COLORS[0]
   const [localLaser, setLocalLaser] = useState<NormalizedPoint | null>(null)
   const [draft, setDraft] = useState<ScreenAnnotationStroke | null>(null)
 
@@ -188,12 +199,17 @@ export function ScreenAnnotationOverlay({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, rect.width, rect.height)
 
+    // Khớp đúng vùng hiển thị thực tế của video (bỏ phần viền đen letterbox object-fit: contain)
+    const { ox, oy, drawW, drawH } = getVideoContentBox(containerRef.current, rect)
+    ctx.save()
+    ctx.translate(ox, oy)
     for (const s of strokes) {
-      drawStroke(ctx, s, rect.width, rect.height)
+      drawStroke(ctx, s, drawW, drawH)
     }
     if (draft) {
-      drawStroke(ctx, draft, rect.width, rect.height)
+      drawStroke(ctx, draft, drawW, drawH)
     }
+    ctx.restore()
   }, [strokes, draft])
 
   useEffect(() => {
@@ -202,10 +218,18 @@ export function ScreenAnnotationOverlay({
 
   useEffect(() => {
     const el = containerRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => repaint())
-    ro.observe(el)
-    return () => ro.disconnect()
+    if (!el) return
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => repaint()) : null
+    ro?.observe(el)
+    const video = el.parentElement?.querySelector('video')
+    const onVideoMeta = () => repaint()
+    video?.addEventListener('loadedmetadata', onVideoMeta)
+    video?.addEventListener('resize', onVideoMeta)
+    return () => {
+      ro?.disconnect()
+      video?.removeEventListener('loadedmetadata', onVideoMeta)
+      video?.removeEventListener('resize', onVideoMeta)
+    }
   }, [repaint])
 
   const getNormalizedPoint = (e: React.PointerEvent<HTMLCanvasElement>): NormalizedPoint | null => {
@@ -387,149 +411,6 @@ export function ScreenAnnotationOverlay({
         >
           <span className="screen-laser-label">{remoteLaser.authorName}</span>
         </span>
-      )}
-
-      {canAnnotate && (
-        <div
-          className="screen-annotate-toolbar"
-          onClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            className={`annotate-tool-btn ${toolbarOpen ? 'is-active' : ''}`}
-            onClick={() => setToolbarOpen((v) => !v)}
-            title={toolbarOpen ? 'Thu gọn thanh chú thích' : 'Mở thanh vẽ trên màn hình share'}
-          >
-            ✏️
-          </button>
-          {toolbarOpen && (
-            <>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'cursor' ? 'is-active' : ''}`}
-                onClick={() => setTool('cursor')}
-                title="Chuột (tạm tắt vẽ)"
-              >
-                ↖
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'pen' ? 'is-active' : ''}`}
-                onClick={() => setTool('pen')}
-                title="Bút vẽ"
-              >
-                Bút
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'highlight' ? 'is-active' : ''}`}
-                onClick={() => setTool('highlight')}
-                title="Dạ quang"
-              >
-                Highlight
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'line' ? 'is-active' : ''}`}
-                onClick={() => setTool('line')}
-                title="Đường thẳng"
-              >
-                ╱
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'arrow' ? 'is-active' : ''}`}
-                onClick={() => setTool('arrow')}
-                title="Mũi tên"
-              >
-                ➜
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'rect' ? 'is-active' : ''}`}
-                onClick={() => setTool('rect')}
-                title="Khung chữ nhật"
-              >
-                ▭
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'ellipse' ? 'is-active' : ''}`}
-                onClick={() => setTool('ellipse')}
-                title="Hình tròn / Elip"
-              >
-                ◯
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${tool === 'laser' ? 'is-active' : ''}`}
-                onClick={() => setTool('laser')}
-                title="Con trỏ Laser"
-              >
-                Laser
-              </button>
-              {canRemoteControl && (
-                <button
-                  type="button"
-                  className={`annotate-tool-btn is-control ${tool === 'control' ? 'is-active' : ''}`}
-                  onClick={() => setTool('control')}
-                  title="Điều khiển chuột & bàn phím máy học sinh qua EduZoom Desktop Helper"
-                >
-                  Điều khiển
-                </button>
-              )}
-              <span className="annotate-divider" />
-              {ANNOTATE_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`annotate-color-dot ${color === c ? 'is-active' : ''}`}
-                  style={{ backgroundColor: c }}
-                  onClick={() => setColor(c)}
-                  aria-label={`Chọn màu ${c}`}
-                />
-              ))}
-              <span className="annotate-divider" />
-              <button
-                type="button"
-                className="annotate-tool-btn"
-                onClick={() => onUndo?.()}
-                title="Quay lại bước trước (Undo)"
-                disabled={!(canUndo ?? strokes.length > 0)}
-              >
-                ↶ Trước
-              </button>
-              <button
-                type="button"
-                className="annotate-tool-btn"
-                onClick={() => onRedo?.()}
-                title="Tiến tới bước sau (Redo)"
-                disabled={!canRedo}
-              >
-                ↷ Sau
-              </button>
-              <button
-                type="button"
-                className={`annotate-tool-btn ${isReplaying ? 'is-active' : ''}`}
-                onClick={() => onReplay?.()}
-                title={isReplaying ? 'Dừng phát lại' : 'Phát lại từng nét vẽ từ đầu (Replay)'}
-                disabled={!isReplaying && strokes.length === 0 && !canRedo}
-              >
-                {isReplaying ? '⏹ Dừng' : '▶ Replay'}
-              </button>
-              <button
-                type="button"
-                className="annotate-tool-btn is-danger"
-                onClick={() => onClear?.()}
-                title="Xóa tất cả nét chú thích"
-                disabled={strokes.length === 0}
-              >
-                Xóa
-              </button>
-            </>
-          )}
-        </div>
       )}
     </div>
   )

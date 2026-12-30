@@ -196,7 +196,6 @@ export function VideoConference({
 }: VideoConferenceProps) {
   const [isScreenSharing, setIsScreenSharing] = useState(false)
   const [remoteUsers, setRemoteUsers] = useState<Map<string, RemoteParticipant>>(() => new Map())
-  const [connectionError, setConnectionError] = useState<string | null>(null)
   const [joinedChannel, setJoinedChannel] = useState(false)
   const [activeSpeakers, setActiveSpeakers] = useState<Set<string>>(() => new Set())
   const [pinnedUid, setPinnedUid] = useState<string | null>(null)
@@ -419,7 +418,6 @@ export function VideoConference({
 
     const initClient = async () => {
       try {
-        setConnectionError(null)
         await client.join(appId, channelName, tokenRef.current, localUid)
         if (cancelled) {
           await client.leave()
@@ -464,7 +462,7 @@ export function VideoConference({
         }
 
         if (warnings.length > 0 && !cancelled) {
-          setConnectionError(`${warnings.join(' · ')} (kiểm tra quyền thiết bị hoặc HTTPS).`)
+          console.warn('EduZoom media warnings:', warnings.join(' · '))
         }
 
         void refreshDevices()
@@ -476,7 +474,6 @@ export function VideoConference({
         if (cancelled) return
         const msg = formatAgoraError(err, 'Không thể tham gia phòng học video.')
         console.error('Failed to join Agora channel:', err)
-        setConnectionError(msg)
         onErrorRef.current?.(msg)
       }
     }
@@ -566,13 +563,11 @@ export function VideoConference({
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) {
       const msg =
         'Trình duyệt/tab hiện tại không hỗ trợ chia sẻ màn hình (getDisplayMedia). Hãy mở http://localhost:5173 bằng Chrome hoặc Edge ngoài.'
-      setConnectionError(msg)
       onScreenShareChangeRef.current?.(false)
       onErrorRef.current?.(msg)
       return
     }
     try {
-      setConnectionError(null)
       const screenTrack = await AgoraRTC.createScreenVideoTrack(
         { encoderConfig: '1080p_1' },
         'disable',
@@ -597,7 +592,6 @@ export function VideoConference({
     } catch (err) {
       onScreenShareChangeRef.current?.(false)
       const msg = formatAgoraError(err, 'Không thể chia sẻ màn hình.')
-      setConnectionError(msg)
       onErrorRef.current?.(msg)
     }
   }, [stopScreenShare, localUid])
@@ -657,7 +651,7 @@ export function VideoConference({
   const renderAnnotationOverlay = (targetUid?: string) => (
     <ScreenAnnotationOverlay
       strokes={screenAnnotations}
-      canAnnotate={viewMode === 'gallery'}
+      canAnnotate={false}
       canRemoteControl={Boolean(isStaff && targetUid && targetUid !== localUid)}
       canUndo={canUndoAnnotation}
       canRedo={canRedoAnnotation}
@@ -771,21 +765,17 @@ export function VideoConference({
           {joinedChannel ? '' : ' (đang nối...)'}
         </span>
         <div className="video-header-actions">
-          {onOpenDesktopPen && (
+          {isStaff && onOpenDesktopPen && (
             <button
               type="button"
               className="video-mode-btn"
               onClick={onOpenDesktopPen}
-              title={
-                isStaff
-                  ? 'Mở thanh bút vẽ nổi ppInk trên toàn màn hình Desktop'
-                  : 'Mở EduZoom Desktop Helper để thấy nét giáo viên chữa trên màn hình & cấp quyền điều khiển'
-              }
+              title="Mở thanh bút vẽ nổi ppInk trên toàn màn hình Desktop"
             >
-              <span>{isStaff ? '🖊️ Bút Desktop' : '🖥️ Tool Desktop'}</span>
+              <span>🖊️ Bút Desktop</span>
             </button>
           )}
-          {onCloseDesktopPen && (
+          {isStaff && onCloseDesktopPen && (
             <button
               type="button"
               className="video-mode-btn"
@@ -795,15 +785,17 @@ export function VideoConference({
               <span>✕ Tắt</span>
             </button>
           )}
-          <a
-            href="/EduZoomHelper.exe"
-            download="EduZoomHelper.exe"
-            className="video-mode-btn"
-            style={{ textDecoration: 'none' }}
-            title="Tải EduZoomHelper.exe (dành cho máy Windows khác chưa cài Python — tải về mở 1 lần là dùng được ngay)"
-          >
-            <span>⬇️ Tải .exe</span>
-          </a>
+          {isStaff && (
+            <a
+              href="/EduZoomHelper.exe"
+              download="EduZoomHelper.exe"
+              className="video-mode-btn"
+              style={{ textDecoration: 'none' }}
+              title="Tải EduZoomHelper.exe cho giáo viên (không cần cài Python)"
+            >
+              <span>⬇️ Tải .exe</span>
+            </a>
+          )}
           {viewMode === 'gallery' && (
             <button
               type="button"
@@ -827,13 +819,6 @@ export function VideoConference({
           )}
         </div>
       </div>
-
-      {connectionError && (
-        <div className="video-connection-banner" role="status">
-          <Icon name="warning" size={14} />
-          <span>{connectionError}</span>
-        </div>
-      )}
 
       {devicesOpen && (
         <div className="video-device-popover" role="dialog" aria-label="Chọn thiết bị âm thanh và hình ảnh">

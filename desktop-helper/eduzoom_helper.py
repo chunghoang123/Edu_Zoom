@@ -54,7 +54,7 @@ except Exception:
 # ---------------------------------------------------------------------------
 CONTROL_HOST = "127.0.0.1"
 CONTROL_PORT = 18765
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
@@ -1461,6 +1461,9 @@ class EduZoomDesktopHelper:
                 self.status_text.set(str(frame.get("message", "")))
                 self.connect_btn.config(state="normal")
             elif ftype == "screen-annotate":
+                # Không vẽ đè ra ngoài desktop các nét vẽ xuất phát từ giao diện web
+                if payload.get("source") == "web":
+                    continue
                 if payload.get("kind") == "laser" and isinstance(payload.get("point"), dict):
                     pt = payload["point"]
                     self.laser = {
@@ -1476,6 +1479,8 @@ class EduZoomDesktopHelper:
                     self.base_dirty = True
                     dirty = True
             elif ftype == "screen-annotate-clear":
+                if payload.get("source") == "web":
+                    continue
                 self._stop_replay(restore=False)
                 action = payload.get("action")
                 if action == "sync" and isinstance(payload.get("strokes"), list):

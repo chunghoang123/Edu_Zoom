@@ -11,6 +11,7 @@ import {
   closePoll,
   createPoll,
   endSession,
+  fetchAuthenticatedObjectUrl,
   fetchMyConsents,
   fetchSessionState,
   fetchSessionVideoToken,
@@ -30,6 +31,7 @@ import {
   votePoll,
 } from '../api/client'
 import { Avatar, Badge } from '../components/ui'
+import { importSlidesForSession, type UploadedSlideItem } from '../utils/slideImport'
 import type {
   AttendanceStatus,
   AuthUser,
@@ -236,27 +238,43 @@ function buildClassroomWsUrl(sessionId: string | number, token: string): string 
   return `${wsOrigin}/ws/classroom?${params.toString()}`
 }
 
-function parseWhiteboardPages(pagesJson: string | null | undefined): Record<number, Stroke[]> {
-  if (!pagesJson || !pagesJson.trim()) return {}
+function parseWhiteboardPayload(pagesJson: string | null | undefined): {
+  strokesBySlide: Record<number, Stroke[]>
+  customSlides: UploadedSlideItem[]
+} {
+  if (!pagesJson || !pagesJson.trim()) {
+    return { strokesBySlide: {}, customSlides: [] }
+  }
   try {
     const parsed = JSON.parse(pagesJson) as unknown
-    if (!parsed || typeof parsed !== 'object') return {}
+    if (!parsed || typeof parsed !== 'object') {
+      return { strokesBySlide: {}, customSlides: [] }
+    }
+    const obj = parsed as Record<string, unknown>
     const source =
-      'strokesBySlide' in parsed &&
-      parsed.strokesBySlide &&
-      typeof parsed.strokesBySlide === 'object'
-        ? (parsed.strokesBySlide as Record<string, unknown>)
-        : (parsed as Record<string, unknown>)
-    const result: Record<number, Stroke[]> = {}
+      'strokesBySlide' in obj && obj.strokesBySlide && typeof obj.strokesBySlide === 'object'
+        ? (obj.strokesBySlide as Record<string, unknown>)
+        : obj
+    const strokesBySlide: Record<number, Stroke[]> = {}
     for (const [key, value] of Object.entries(source)) {
       const idx = Number(key)
       if (Number.isInteger(idx) && idx >= 0 && Array.isArray(value)) {
-        result[idx] = value as Stroke[]
+        strokesBySlide[idx] = value as Stroke[]
       }
     }
-    return result
+    const customSlides: UploadedSlideItem[] = Array.isArray(obj.customSlides)
+      ? obj.customSlides.filter(
+          (item): item is UploadedSlideItem =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as UploadedSlideItem).id === 'string' &&
+            typeof (item as UploadedSlideItem).title === 'string' &&
+            typeof (item as UploadedSlideItem).downloadUrl === 'string',
+        )
+      : []
+    return { strokesBySlide, customSlides }
   } catch {
-    return {}
+    return { strokesBySlide: {}, customSlides: [] }
   }
 }
 
@@ -332,8 +350,10 @@ export function Classroom({
   onLeave: () => void
   onNotify: (message: string) => void
 }) {
-  const isStaff = user.role === 'ADMIN' || user.role === 'TEACHER' || user.role === 'ASSISTANT'
-  const isStudent = user.role === 'STUDENT'
+  const normalizedRole = String(user.role ?? '').trim().toUpperCase()
+  const isStaff =
+    normalizedRole === 'ADMIN' || normalizedRole === 'TEACHER' || normalizedRole === 'ASSISTANT'
+  const isStudent = normalizedRole === 'STUDENT'
 
   const [pickedSessionId, setPickedSessionId] = useState<string | number | null>(null)
   const activeSessionId = sessionId ?? pickedSessionId
@@ -374,6 +394,11 @@ export function Classroom({
 
   // Slide & whiteboard state (ClassIn Blackboard Studio)
   const [slideIndex, setSlideIndex] = useState(0)
+  const [customSlides, setCustomSlides] = useState<UploadedSlideItem[]>([])
+  const [slideObjectUrls, setSlideObjectUrls] = useState<Record<string, string>>({})
+  const [uploadingSlides, setUploadingSlides] = useState(false)
+  const customSlidesRef = useRef<UploadedSlideItem[]>([])
+  const slideUploadInputRef = useRef<HTMLInputElement>(null)
   const [slideMenuOpen, setSlideMenuOpen] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
@@ -390,7 +415,6 @@ export function Classroom({
   const [pan, setPan] = useState({ x: 0, y: 0 })
 
   // ClassIn Teaching Toolbox state (Trophy, Timer, Random Picker, Responder Buzzer)
-  const [toolboxOpen, setToolboxOpen] = useState(false)
   const [trophiesByUser, setTrophiesByUser] = useState<Record<string, number>>({})
   const [trophyBanner, setTrophyBanner] = useState<{ name: string; total: number } | null>(null)
   const [randomPicked, setRandomPicked] = useState<{ name: string } | null>(null)
@@ -458,7 +482,34 @@ export function Classroom({
     originY: number
   } | null>(null)
 
-  const slide = SLIDES[slideIndex]
+  const totalSlides = customSlides.length > 0 ? customSlides.length : SLIDES.length
+  const activeCustomSlide = customSlides.length > 0 ? customSlides[slideIndex] ?? customSlides[0] : null
+  const slide = SLIDES[Math.min(slideIndex, SLIDES.length - 1)]
+  const activeSlideTitle = activeCustomSlide ? activeCustomSlide.title : slide.title
+
+  useEffect(() => {
+    customSlidesRef.current = customSlides
+  }, [customSlides])
+
+  useEffect(() => {
+    if (customSlides.length === 0) return
+    let cancelled = false
+    for (const item of customSlides) {
+      if (slideObjectUrls[item.downloadUrl]) continue
+      void fetchAuthenticatedObjectUrl(item.downloadUrl)
+        .then((objUrl) => {
+          if (!cancelled) {
+            setSlideObjectUrls((prev) =>
+              prev[item.downloadUrl] ? prev : { ...prev, [item.downloadUrl]: objUrl },
+            )
+          }
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [customSlides, slideObjectUrls])
   const canDraw = useMemo(
     () => isStaff || allowStudentDraw || allowedStudentIds.includes(Number(user.id)),
     [allowStudentDraw, allowedStudentIds, isStaff, user.id],
@@ -639,8 +690,13 @@ export function Classroom({
         whiteboardSaveTimerRef.current = null
       }
       const persist = () => {
+        const slidesToSave = customSlidesRef.current
+        const serialized =
+          slidesToSave.length > 0
+            ? JSON.stringify({ strokesBySlide: nextStrokesBySlide, customSlides: slidesToSave })
+            : JSON.stringify(nextStrokesBySlide)
         void saveWhiteboardState(activeSessionId, {
-          pagesJson: JSON.stringify(nextStrokesBySlide),
+          pagesJson: serialized,
           currentPage: nextSlideIndex,
         }).catch(() => undefined)
       }
@@ -701,15 +757,19 @@ export function Classroom({
       if (cancelled) return
 
       if (whiteboard) {
-        setStrokesBySlide(parseWhiteboardPages(whiteboard.pagesJson))
+        const parsedWb = parseWhiteboardPayload(whiteboard.pagesJson)
+        setStrokesBySlide(parsedWb.strokesBySlide)
+        setCustomSlides(parsedWb.customSlides)
+        customSlidesRef.current = parsedWb.customSlides
         setAllowStudentDraw(Boolean(whiteboard.allowStudentDraw))
         if (Array.isArray(whiteboard.allowedStudentIds)) {
           setAllowedStudentIds(whiteboard.allowedStudentIds.map((id) => Number(id)))
         }
+        const maxSlides = parsedWb.customSlides.length > 0 ? parsedWb.customSlides.length : SLIDES.length
         if (
           typeof whiteboard.currentPage === 'number' &&
           whiteboard.currentPage >= 0 &&
-          whiteboard.currentPage < SLIDES.length
+          whiteboard.currentPage < maxSlides
         ) {
           setSlideIndex(whiteboard.currentPage)
         }
@@ -818,7 +878,9 @@ export function Classroom({
                 : typeof payload.currentPage === 'number'
                   ? payload.currentPage
                   : null
-            if (nextPage != null && nextPage >= 0 && nextPage < SLIDES.length) {
+            const maxSlides =
+              customSlidesRef.current.length > 0 ? customSlidesRef.current.length : SLIDES.length
+            if (nextPage != null && nextPage >= 0 && nextPage < maxSlides) {
               setSlideIndex(nextPage)
             }
             return
@@ -834,13 +896,19 @@ export function Classroom({
               )
             }
             if (isSelf) return
+            let nextMax =
+              customSlidesRef.current.length > 0 ? customSlidesRef.current.length : SLIDES.length
             if (typeof payload.pagesJson === 'string') {
-              setStrokesBySlide(parseWhiteboardPages(payload.pagesJson))
+              const parsedWb = parseWhiteboardPayload(payload.pagesJson)
+              setStrokesBySlide(parsedWb.strokesBySlide)
+              setCustomSlides(parsedWb.customSlides)
+              customSlidesRef.current = parsedWb.customSlides
+              nextMax = parsedWb.customSlides.length > 0 ? parsedWb.customSlides.length : SLIDES.length
             }
             if (
               typeof payload.currentPage === 'number' &&
               payload.currentPage >= 0 &&
-              payload.currentPage < SLIDES.length
+              payload.currentPage < nextMax
             ) {
               setSlideIndex(payload.currentPage)
             }
@@ -894,7 +962,8 @@ export function Classroom({
           }
 
           if (type === 'screen-annotate') {
-            if (isSelf) return
+            // Backend đã loại trừ socketId của chính người gửi, nên frame có isSelf=true chính là
+            // nét vẽ gửi từ EduZoom Desktop Helper trên cùng máy -> vẫn cần nhận để hiện trên preview share!
             if (payload.kind === 'laser' && payload.point && typeof payload.point === 'object') {
               const pt = payload.point as { x?: number; y?: number }
               if (typeof pt.x === 'number' && typeof pt.y === 'number') {
@@ -918,13 +987,14 @@ export function Classroom({
             }
             if (payload.stroke && typeof payload.stroke === 'object') {
               const incoming = payload.stroke as ScreenAnnotationStroke
-              setScreenAnnotations((prev) => [...prev, incoming])
+              setScreenAnnotations((prev) =>
+                prev.some((s) => s.id === incoming.id) ? prev : [...prev, incoming],
+              )
             }
             return
           }
 
           if (type === 'screen-annotate-clear') {
-            if (isSelf) return
             if (payload.action === 'sync' && Array.isArray(payload.strokes)) {
               setScreenAnnotations(payload.strokes as ScreenAnnotationStroke[])
             } else if (payload.action === 'undo') {
@@ -1347,7 +1417,8 @@ export function Classroom({
 
   const selectSlide = useCallback(
     (nextIndex: number) => {
-      const clamped = Math.max(0, Math.min(SLIDES.length - 1, nextIndex))
+      const maxLen = customSlidesRef.current.length > 0 ? customSlidesRef.current.length : SLIDES.length
+      const clamped = Math.max(0, Math.min(maxLen - 1, nextIndex))
       setSlideIndex(clamped)
       if (isStaff) {
         sendWsFrame('slide-change', { slideIndex: clamped, currentPage: clamped })
@@ -1356,6 +1427,46 @@ export function Classroom({
     },
     [isStaff, scheduleWhiteboardSave, sendWsFrame, strokesBySlide],
   )
+
+  const handleUploadSlides = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0 || activeSessionId == null || !isStaff) return
+    setUploadingSlides(true)
+    try {
+      const uploaded = await importSlidesForSession(activeSessionId, fileList, (msg) =>
+        onNotify(msg),
+      )
+      setCustomSlides(uploaded)
+      customSlidesRef.current = uploaded
+      setStrokesBySlide({})
+      setSlideIndex(0)
+      setShowCourseware(true)
+      await saveWhiteboardState(activeSessionId, {
+        pagesJson: JSON.stringify({ strokesBySlide: {}, customSlides: uploaded }),
+        currentPage: 0,
+      })
+      onNotify(`Đã tải thành công ${uploaded.length} trang slide lên bài giảng!`)
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không tải được slide lên bài giảng.')
+    } finally {
+      setUploadingSlides(false)
+      if (slideUploadInputRef.current) {
+        slideUploadInputRef.current.value = ''
+      }
+    }
+  }
+
+  const handleResetDefaultSlides = async () => {
+    if (activeSessionId == null || !isStaff) return
+    setCustomSlides([])
+    customSlidesRef.current = []
+    setSlideIndex(0)
+    setSlideMenuOpen(false)
+    await saveWhiteboardState(activeSessionId, {
+      pagesJson: JSON.stringify({ strokesBySlide, customSlides: [] }),
+      currentPage: 0,
+    }).catch(() => undefined)
+    onNotify('Đã quay về bộ slide mẫu mặc định.')
+  }
 
   const finishStroke = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (drawingPointerIdRef.current !== event.pointerId) return
@@ -1519,7 +1630,6 @@ export function Classroom({
     const chosen = pool[Math.floor(Math.random() * pool.length)]
     setRandomPicked({ name: chosen.name })
     sendWsFrame('random-pick', { name: chosen.name })
-    setToolboxOpen(false)
   }
 
   const handleCloseRandomPick = () => {
@@ -1533,7 +1643,6 @@ export function Classroom({
     if (!isStaff) return
     setResponder({ active: true, winnerId: null, winnerName: null })
     sendWsFrame('responder-state', { active: true, winnerId: null, winnerName: null })
-    setToolboxOpen(false)
   }
 
   const handleCloseResponder = () => {
@@ -2195,7 +2304,7 @@ export function Classroom({
               <span className="stage-lesson-mark">C</span>
               <span>
                 <small>{classItem?.subject ?? 'Bảng đen tương tác ClassIn'}</small>
-                <strong>{showCourseware ? slide.title : 'Bảng đen viết phấn tự do'}</strong>
+                <strong>{showCourseware ? activeSlideTitle : 'Bảng đen viết phấn tự do'}</strong>
               </span>
               {!isStaff && canDraw && (
                 <span className="classin-pen-granted-pill">
@@ -2252,85 +2361,59 @@ export function Classroom({
                 {showCourseware ? 'Bảng trống' : 'Hiện Slide'}
               </button>
               {isStaff && (
-                <div className="classin-toolbox-wrap">
+                <>
                   <button
                     type="button"
-                    className={`stage-small-button classin-toolbox-btn ${toolboxOpen ? 'is-active' : ''}`}
-                    onClick={() => setToolboxOpen((prev) => !prev)}
+                    className={`stage-small-button classin-toolbox-btn ${classTimer.visible ? 'is-active' : ''}`}
+                    onClick={() =>
+                      broadcastTimer({
+                        visible: !classTimer.visible,
+                        running: !classTimer.visible,
+                        durationSec: 180,
+                        remainingSec: 180,
+                      })
+                    }
+                    title="Mở đồng hồ đếm ngược 3 phút cho cả lớp"
                   >
-                    <Icon name="construction" size={14} /> Công cụ ClassIn
+                    <Icon name="timer" size={14} /> Đồng hồ
                   </button>
-                  {toolboxOpen && (
-                    <div className="classin-toolbox-menu" role="menu" aria-label="Hộp công cụ giảng dạy ClassIn">
-                      <div className="classin-toolbox-title">Hộp công cụ giảng dạy</div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          broadcastTimer({
-                            visible: true,
-                            running: true,
-                            durationSec: 180,
-                            remainingSec: 180,
-                          })
-                          setToolboxOpen(false)
-                        }}
-                      >
-                        <Icon name="timer" size={16} />
-                        <span>
-                          <strong>Đồng hồ đếm ngược</strong>
-                          <small>Mở đồng hồ 3 phút trên bảng cho cả lớp</small>
-                        </span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={handleRandomPickStudent}>
-                        <Icon name="casino" size={16} />
-                        <span>
-                          <strong>Gọi tên ngẫu nhiên</strong>
-                          <small>Quay chọn ngẫu nhiên 1 học sinh lên bảng</small>
-                        </span>
-                      </button>
-                      <button type="button" role="menuitem" onClick={handleStartResponder}>
-                        <Icon name="notifications_active" size={16} />
-                        <span>
-                          <strong>Chuông giành quyền trả lời</strong>
-                          <small>Ai bấm chuông nhanh nhất sẽ được chọn</small>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          void handleToggleAllStudentDraw()
-                          setToolboxOpen(false)
-                        }}
-                      >
-                        <Icon name="draw" size={16} />
-                        <span>
-                          <strong>
-                            {allowStudentDraw ? 'Thu bút toàn lớp' : 'Cấp bút bảng đen cả lớp'}
-                          </strong>
-                          <small>Cho phép mọi học sinh cùng viết lên bảng đen</small>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setSideTab('tasks')
-                          setSideOpen(true)
-                          setPollFormOpen(true)
-                          setToolboxOpen(false)
-                        }}
-                      >
-                        <Icon name="quiz" size={16} />
-                        <span>
-                          <strong>Trắc nghiệm nhanh (Poll)</strong>
-                          <small>Phát câu hỏi A/B/C/D thống kê tức thời</small>
-                        </span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                  <button
+                    type="button"
+                    className="stage-small-button classin-toolbox-btn"
+                    onClick={handleRandomPickStudent}
+                    title="Quay chọn ngẫu nhiên 1 học sinh lên bảng"
+                  >
+                    <Icon name="casino" size={14} /> Gọi tên
+                  </button>
+                  <button
+                    type="button"
+                    className={`stage-small-button classin-toolbox-btn ${responder.active ? 'is-active' : ''}`}
+                    onClick={handleStartResponder}
+                    title="Chuông giành quyền trả lời nhanh"
+                  >
+                    <Icon name="notifications_active" size={14} /> Chuông
+                  </button>
+                  <button
+                    type="button"
+                    className={`stage-small-button classin-toolbox-btn ${allowStudentDraw ? 'is-active' : ''}`}
+                    onClick={() => void handleToggleAllStudentDraw()}
+                    title="Cho phép hoặc thu quyền viết bảng đen của cả lớp"
+                  >
+                    <Icon name="draw" size={14} /> {allowStudentDraw ? 'Thu bút' : 'Cấp bút'}
+                  </button>
+                  <button
+                    type="button"
+                    className="stage-small-button classin-toolbox-btn"
+                    onClick={() => {
+                      setSideTab('tasks')
+                      setSideOpen(true)
+                      setPollFormOpen(true)
+                    }}
+                    title="Tạo câu hỏi trắc nghiệm nhanh A/B/C/D"
+                  >
+                    <Icon name="quiz" size={14} /> Poll
+                  </button>
+                </>
               )}
               <div className="board-zoom-controls" aria-label="Thu phóng bảng trắng">
                 <button
@@ -2364,8 +2447,30 @@ export function Classroom({
                 </button>
               </div>
               <span className="stage-page">
-                Trang {slideIndex + 1} / {SLIDES.length}
+                Trang {slideIndex + 1} / {totalSlides}
               </span>
+              {isStaff && (
+                <>
+                  <input
+                    ref={slideUploadInputRef}
+                    type="file"
+                    accept="image/*,.pdf"
+                    multiple
+                    style={{ display: 'none' }}
+                    onChange={(e) => void handleUploadSlides(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    className="stage-small-button"
+                    disabled={uploadingSlides}
+                    onClick={() => slideUploadInputRef.current?.click()}
+                    title="Tải slide bài giảng (chọn nhiều ảnh PNG/JPG hoặc file PDF xuất từ PowerPoint/Canva)"
+                  >
+                    <Icon name="upload_file" size={14} />{' '}
+                    {uploadingSlides ? 'Đang tải...' : 'Tải Slide'}
+                  </button>
+                </>
+              )}
               <div className="slide-menu-wrap" onMouseLeave={() => setSlideMenuOpen(false)}>
                 <button
                   type="button"
@@ -2378,9 +2483,9 @@ export function Classroom({
                 </button>
                 {slideMenuOpen && (
                   <div className="slide-menu" role="menu" aria-label="Danh sách slide">
-                    {SLIDES.map((item, index) => (
+                    {(customSlides.length > 0 ? customSlides : SLIDES).map((item, index) => (
                       <button
-                        key={item.title}
+                        key={'id' in item ? item.id : item.title}
                         type="button"
                         role="menuitem"
                         className={index === slideIndex ? 'is-active' : ''}
@@ -2393,6 +2498,16 @@ export function Classroom({
                         <span>{item.title}</span>
                       </button>
                     ))}
+                    {isStaff && customSlides.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleResetDefaultSlides()}
+                      >
+                        <span className="slide-menu-index">↺</span>
+                        <span>Về slide mẫu mặc định</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -2565,7 +2680,7 @@ export function Classroom({
                     setScreenPast((past) => [...past, screenAnnotations])
                     setScreenFuture([])
                     setScreenAnnotations((prev) => [...prev, stroke])
-                    sendWsFrame('screen-annotate', { kind: 'stroke', stroke })
+                    sendWsFrame('screen-annotate', { kind: 'stroke', source: 'web', stroke })
                   }}
                   onScreenAnnotationUndo={() => {
                     stopScreenReplay(false)
@@ -2574,12 +2689,12 @@ export function Classroom({
                       setScreenPast((past) => past.slice(0, -1))
                       setScreenFuture((fut) => [screenAnnotations, ...fut])
                       setScreenAnnotations(prevSnap)
-                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: prevSnap })
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: prevSnap })
                     } else if (screenAnnotations.length > 0) {
                       const prevSnap = screenAnnotations.slice(0, -1)
                       setScreenFuture((fut) => [screenAnnotations, ...fut])
                       setScreenAnnotations(prevSnap)
-                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: prevSnap })
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: prevSnap })
                     }
                   }}
                   onScreenAnnotationRedo={() => {
@@ -2589,13 +2704,13 @@ export function Classroom({
                     setScreenFuture((fut) => fut.slice(1))
                     setScreenPast((past) => [...past, screenAnnotations])
                     setScreenAnnotations(nextSnap)
-                    sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: nextSnap })
+                    sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: nextSnap })
                   }}
                   onScreenAnnotationReplay={() => {
                     if (screenReplaying) {
                       const restored = stopScreenReplay(true)
                       if (restored) {
-                        sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: restored })
+                        sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: restored })
                       }
                       return
                     }
@@ -2609,13 +2724,13 @@ export function Classroom({
                     screenReplayTargetRef.current = full
                     setScreenReplaying(true)
                     setScreenAnnotations([])
-                    sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: [] })
+                    sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: [] })
                     let step = 0
                     screenReplayTimerRef.current = window.setInterval(() => {
                       step += 1
                       const slice = full.slice(0, step)
                       setScreenAnnotations(slice)
-                      sendWsFrame('screen-annotate-clear', { action: 'sync', strokes: slice })
+                      sendWsFrame('screen-annotate-clear', { action: 'sync', source: 'web', strokes: slice })
                       if (step >= full.length) {
                         if (screenReplayTimerRef.current != null) {
                           window.clearInterval(screenReplayTimerRef.current)
@@ -2632,11 +2747,12 @@ export function Classroom({
                       setScreenFuture([])
                     }
                     setScreenAnnotations([])
-                    sendWsFrame('screen-annotate-clear', { action: 'clear' })
+                    sendWsFrame('screen-annotate-clear', { action: 'clear', source: 'web' })
                   }}
                   onScreenLaserMove={(point: NormalizedPoint, color: string) => {
                     sendWsFrame('screen-annotate', {
                       kind: 'laser',
+                      source: 'web',
                       point,
                       color,
                       authorName: user.fullName,
@@ -2660,14 +2776,16 @@ export function Classroom({
                       setScreenPast([])
                       setScreenFuture([])
                       setRemoteLaser(null)
-                      closeDesktopHelper()
-                    } else {
+                      if (isStaff) {
+                        closeDesktopHelper()
+                      }
+                    } else if (isStaff) {
                       openDesktopHelper()
                     }
                     sendWsFrame('screen-share-state', { active: next, userId: user.id })
                   }}
-                  onOpenDesktopPen={openDesktopHelper}
-                  onCloseDesktopPen={closeDesktopHelper}
+                  onOpenDesktopPen={isStaff ? openDesktopHelper : undefined}
+                  onCloseDesktopPen={isStaff ? closeDesktopHelper : undefined}
                   onViewModeChange={(mode) => setVideoViewMode(mode)}
                   onTokenRefresh={handleRefreshVideoToken}
                   onError={(msg) => onNotify(msg)}
@@ -2680,7 +2798,7 @@ export function Classroom({
               style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom / 100})` }}
               tabIndex={0}
               role="region"
-              aria-label={`Slide ${slideIndex + 1} trên ${SLIDES.length}: ${slide.title}. Dùng phím mũi tên trái hoặc phải để chuyển slide. Phím cộng/trừ để phóng/thu bảng trắng, phím 0 để đặt lại 100%.`}
+              aria-label={`Slide ${slideIndex + 1} trên ${totalSlides}: ${activeSlideTitle}. Dùng phím mũi tên trái hoặc phải để chuyển slide. Phím cộng/trừ để phóng/thu bảng trắng, phím 0 để đặt lại 100%.`}
               onPointerDown={handleBoardPointerDown}
               onPointerMove={handleBoardPointerMove}
               onPointerUp={finishBoardPan}
@@ -2710,6 +2828,26 @@ export function Classroom({
             >
               <div className="board-grid" />
               {showCourseware ? (
+              activeCustomSlide ? (
+                <div className="board-slide is-uploaded-slide">
+                  {slideObjectUrls[activeCustomSlide.downloadUrl] ? (
+                    <img
+                      src={slideObjectUrls[activeCustomSlide.downloadUrl]}
+                      alt={activeCustomSlide.title}
+                      className="uploaded-slide-image"
+                      draggable={false}
+                    />
+                  ) : (
+                    <div className="uploaded-slide-loading">Đang tải trang slide...</div>
+                  )}
+                  <div className="slide-footer">
+                    <span>{activeCustomSlide.title}</span>
+                    <span>
+                      Trang {slideIndex + 1} / {totalSlides}
+                    </span>
+                  </div>
+                </div>
+              ) : (
               <>
               <div className="board-slide">
                 <div className="slide-header">
@@ -2796,7 +2934,7 @@ export function Classroom({
                 <div className="slide-footer">
                   <span>EduRoom • Bảng trắng tương tác</span>
                   <span>
-                    Trang {slideIndex + 1} / {SLIDES.length}
+                    Trang {slideIndex + 1} / {totalSlides}
                   </span>
                 </div>
               </div>
@@ -2806,6 +2944,7 @@ export function Classroom({
                 <strong>{slide.stickyText}</strong>
               </div>
               </>
+              )
               ) : (
                 <div className="classin-freeboard-watermark" aria-hidden="true">
                   <span>ClassIn Interactive Blackboard • Viết phấn trực tiếp</span>

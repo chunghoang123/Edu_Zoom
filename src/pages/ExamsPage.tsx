@@ -18,6 +18,7 @@ import {
   startExamAttempt,
   submitExamAttempt,
   updateExamStatus,
+  updateQuestion,
 } from '../api/client'
 import type {
   AuthUser,
@@ -143,8 +144,9 @@ export function ExamsPage({
   const [creatingExam, setCreatingExam] = useState(false)
   const [createExamError, setCreateExamError] = useState<string | null>(null)
 
-  // Modal thêm câu hỏi
+  // Modal thêm / sửa câu hỏi
   const [createQuestionOpen, setCreateQuestionOpen] = useState(false)
+  const [editingQuestion, setEditingQuestion] = useState<QuestionItem | null>(null)
   const [qType, setQType] = useState<QuestionType>('SINGLE_CHOICE')
   const [qDifficulty, setQDifficulty] = useState<QuestionDifficulty>('MEDIUM')
   const [qPoints, setQPoints] = useState('1')
@@ -212,6 +214,17 @@ export function ExamsPage({
     }
     setLoading(false)
   }, [activeOrgId, canManage])
+
+  useEffect(() => {
+    const onDataChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope?: string }>).detail
+      if (!detail?.scope || detail.scope === 'questions' || detail.scope === 'exams') {
+        void refreshAll()
+      }
+    }
+    window.addEventListener('eduroom:data-changed', onDataChanged)
+    return () => window.removeEventListener('eduroom:data-changed', onDataChanged)
+  }, [refreshAll])
 
   useEffect(() => {
     let cancelled = false
@@ -389,6 +402,7 @@ export function ExamsPage({
   }
 
   const openCreateQuestionModal = () => {
+    setEditingQuestion(null)
     setQType('SINGLE_CHOICE')
     setQDifficulty('MEDIUM')
     setQPoints('1')
@@ -396,6 +410,23 @@ export function ExamsPage({
     setQOptionsText('Đáp án A\nĐáp án B\nĐáp án C\nĐáp án D')
     setQCorrectText('Đáp án A')
     setQExplanation('')
+    setCreateQuestionError(null)
+    setCreateQuestionOpen(true)
+  }
+
+  const openEditQuestionModal = (q: QuestionItem) => {
+    setEditingQuestion(q)
+    setQType(q.type)
+    setQDifficulty((q.difficulty as QuestionDifficulty) ?? 'MEDIUM')
+    setQPoints(String(q.points ?? 1))
+    setQPrompt(q.content ?? '')
+    setQOptionsText(q.options && q.options.length > 0 ? q.options.join('\n') : '')
+    setQCorrectText(
+      q.type === 'MULTIPLE_CHOICE'
+        ? (q.correctAnswers?.join(', ') ?? q.correctAnswer ?? '')
+        : (q.correctAnswer ?? ''),
+    )
+    setQExplanation(q.explanation ?? '')
     setCreateQuestionError(null)
     setCreateQuestionOpen(true)
   }
@@ -432,22 +463,47 @@ export function ExamsPage({
     setCreatingQuestion(true)
     setCreateQuestionError(null)
     try {
-      await createQuestion({
-        organizationId: activeOrgId ?? undefined,
-        type: qType,
-        difficulty: qDifficulty,
-        content: qPrompt.trim(),
-        points,
-        options,
-        correctAnswer: qType === 'MULTIPLE_CHOICE' || qType === 'ESSAY' ? null : qCorrectText.trim() || null,
-        correctAnswers,
-        explanation: qExplanation.trim() || null,
-      })
-      setCreateQuestionOpen(false)
-      await refreshAll()
-      onNotify('Đã thêm câu hỏi vào ngân hàng đề.')
+      if (editingQuestion) {
+        await updateQuestion(editingQuestion.id, {
+          type: qType,
+          difficulty: qDifficulty,
+          content: qPrompt.trim(),
+          points,
+          options,
+          correctAnswer:
+            qType === 'MULTIPLE_CHOICE' || qType === 'ESSAY' ? null : qCorrectText.trim() || null,
+          correctAnswers,
+          explanation: qExplanation.trim() || null,
+        })
+        setCreateQuestionOpen(false)
+        setEditingQuestion(null)
+        await refreshAll()
+        onNotify('Đã cập nhật câu hỏi.')
+      } else {
+        await createQuestion({
+          organizationId: activeOrgId ?? undefined,
+          type: qType,
+          difficulty: qDifficulty,
+          content: qPrompt.trim(),
+          points,
+          options,
+          correctAnswer:
+            qType === 'MULTIPLE_CHOICE' || qType === 'ESSAY' ? null : qCorrectText.trim() || null,
+          correctAnswers,
+          explanation: qExplanation.trim() || null,
+        })
+        setCreateQuestionOpen(false)
+        await refreshAll()
+        onNotify('Đã thêm câu hỏi vào ngân hàng đề.')
+      }
     } catch (error) {
-      setCreateQuestionError(error instanceof ApiError ? error.message : 'Không thể thêm câu hỏi.')
+      setCreateQuestionError(
+        error instanceof ApiError
+          ? error.message
+          : editingQuestion
+            ? 'Không thể cập nhật câu hỏi.'
+            : 'Không thể thêm câu hỏi.',
+      )
     } finally {
       setCreatingQuestion(false)
     }
@@ -880,13 +936,22 @@ export function ExamsPage({
                     {questionTypeLabels[q.type]} • {difficultyLabels[q.difficulty ?? 'MEDIUM'] ?? q.difficulty} • {q.points} điểm
                   </small>
                 </div>
-                <button
-                  type="button"
-                  className="button button-small button-danger-soft"
-                  onClick={() => void handleDeleteQuestion(q)}
-                >
-                  <Icon name="delete" size={14} /> Xóa
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="button button-small button-secondary"
+                    onClick={() => openEditQuestionModal(q)}
+                  >
+                    <Icon name="edit" size={14} /> Sửa
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-small button-danger-soft"
+                    onClick={() => void handleDeleteQuestion(q)}
+                  >
+                    <Icon name="delete" size={14} /> Xóa
+                  </button>
+                </div>
               </div>
               {q.options && q.options.length > 0 && (
                 <p style={{ fontSize: '13px', color: 'var(--muted)', marginTop: '6px' }}>
@@ -1011,7 +1076,7 @@ export function ExamsPage({
                 </label>
               </div>
 
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px', fontSize: '13px' }}>
+              <label className="form-checkbox-card">
                 <input
                   type="checkbox"
                   checked={examShuffle}
@@ -1023,19 +1088,20 @@ export function ExamsPage({
               <div className="form-field">
                 <span>Chọn câu hỏi từ ngân hàng đề ({selectedQuestionIds.length} đã chọn)</span>
                 {questions.length === 0 ? (
-                  <small style={{ color: 'var(--muted)' }}>
+                  <div className="modal-note" style={{ margin: '2px 0 0' }}>
                     Ngân hàng câu hỏi đang trống. Bạn có thể tạo kỳ thi trước hoặc thêm câu hỏi sau.
-                  </small>
+                  </div>
                 ) : (
                   <div
                     style={{
-                      maxHeight: '180px',
+                      maxHeight: '190px',
                       overflowY: 'auto',
-                      border: '1px solid var(--border)',
-                      borderRadius: '10px',
-                      padding: '8px',
+                      border: '1px solid var(--line)',
+                      borderRadius: '12px',
+                      background: 'var(--paper)',
+                      padding: '10px',
                       display: 'grid',
-                      gap: '6px',
+                      gap: '8px',
                     }}
                   >
                     {questions.map((q) => {
@@ -1043,11 +1109,19 @@ export function ExamsPage({
                       return (
                         <label
                           key={q.id}
-                          style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '13px', cursor: 'pointer' }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '8px',
+                            fontSize: '13px',
+                            lineHeight: 1.45,
+                            cursor: 'pointer',
+                          }}
                         >
                           <input
                             type="checkbox"
                             checked={checked}
+                            style={{ width: '16px', height: '16px', marginTop: '2px', accentColor: 'var(--primary)', flexShrink: 0 }}
                             onChange={() =>
                               setSelectedQuestionIds((prev) =>
                                 checked ? prev.filter((id) => id !== q.id) : [...prev, q.id],
@@ -1099,8 +1173,14 @@ export function ExamsPage({
             <div className="modal-head">
               <div>
                 <span className="modal-kicker">Ngân hàng đề</span>
-                <h2 id="create-question-title">Thêm câu hỏi mới</h2>
-                <p>Hỗ trợ 5 dạng câu hỏi trắc nghiệm và tự luận.</p>
+                <h2 id="create-question-title">
+                  {editingQuestion ? 'Chỉnh sửa câu hỏi' : 'Thêm câu hỏi mới'}
+                </h2>
+                <p>
+                  {editingQuestion
+                    ? 'Cập nhật nội dung, lựa chọn, đáp án đúng hoặc điểm số cho câu hỏi.'
+                    : 'Hỗ trợ 5 dạng câu hỏi trắc nghiệm và tự luận.'}
+                </p>
               </div>
               <button
                 type="button"
@@ -1227,8 +1307,12 @@ export function ExamsPage({
                   className="button button-primary"
                   disabled={creatingQuestion}
                 >
-                  <Icon name="add" size={16} />{' '}
-                  {creatingQuestion ? 'Đang lưu...' : 'Thêm câu hỏi'}
+                  <Icon name={editingQuestion ? 'save' : 'add'} size={16} />{' '}
+                  {creatingQuestion
+                    ? 'Đang lưu...'
+                    : editingQuestion
+                      ? 'Lưu thay đổi'
+                      : 'Thêm câu hỏi'}
                 </button>
               </div>
             </form>

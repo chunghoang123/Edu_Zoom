@@ -33,7 +33,7 @@ eduroom:
     access-minutes: ${EDUROOM_JWT_ACCESS_MINUTES:120}
     refresh-days: ${EDUROOM_JWT_REFRESH_DAYS:7}
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:*,https://localhost:*,http://127.0.0.1:*,https://127.0.0.1:*,http://10.*:*,https://10.*:*,http://192.168.*:*,https://192.168.*:*,http://172.*:*,https://172.*:*,http://100.*:*,https://100.*:*,https://chung-ai.io.vn,https://*.chung-ai.io.vn}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:*,https://localhost:*,http://127.0.0.1:*,https://127.0.0.1:*,http://10.*:*,https://10.*:*,http://192.168.*:*,https://192.168.*:*,http://172.*:*,https://172.*:*,http://100.*:*,https://100.*:*,https://chung-ai.io.vn,https://*.chung-ai.io.vn,https://*.amplifyapp.com}
   seed:
     enabled: ${SEED_ENABLED:false}
   storage:
@@ -76,6 +76,10 @@ eduroom:
     storage-bucket: ${EDUROOM_AGORA_STORAGE_BUCKET:${AGORA_STORAGE_BUCKET:}}
     storage-access-key: ${EDUROOM_AGORA_STORAGE_ACCESS_KEY:${AGORA_STORAGE_ACCESS_KEY:}}
     storage-secret-key: ${EDUROOM_AGORA_STORAGE_SECRET_KEY:${AGORA_STORAGE_SECRET_KEY:}}
+  ai:
+    base-url: ${EDUROOM_AI_BASE_URL:${NVIDIA_API_BASE_URL:https://integrate.api.nvidia.com/v1}}
+    api-key: ${EDUROOM_AI_API_KEY:${NVIDIA_API_KEY:}}
+    model: ${EDUROOM_AI_MODEL:${NVIDIA_AI_MODEL:qwen/qwen4-35b-a3b}}
 
 springdoc:
   swagger-ui:

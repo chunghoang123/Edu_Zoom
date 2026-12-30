@@ -54,6 +54,26 @@ const ATTENDANCE_OPTIONS: { value: AttendanceStatus; label: string }[] = [
   { value: 'EXCUSED', label: 'Có phép' },
 ]
 
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'))
+const MINUTES_STEP5 = Array.from({ length: 12 }, (_, i) => String(i * 5).padStart(2, '0'))
+const QUICK_DURATIONS = [45, 60, 90, 120]
+
+function splitTimeParts(hhmm: string): [string, string] {
+  const [rawH = '08', rawM = '00'] = (hhmm || '08:00').split(':')
+  const h = HOURS_24.includes(rawH.padStart(2, '0')) ? rawH.padStart(2, '0') : '08'
+  const mNum = Math.round((Number(rawM) || 0) / 5) * 5
+  const m = String(mNum >= 60 ? 55 : mNum).padStart(2, '0')
+  return [h, m]
+}
+
+function addMinutesToTime(hhmm: string, deltaMinutes: number): string {
+  const [hStr, mStr] = splitTimeParts(hhmm)
+  const total = Math.min(23 * 60 + 55, Math.max(0, Number(hStr) * 60 + Number(mStr) + deltaMinutes))
+  const nh = String(Math.floor(total / 60)).padStart(2, '0')
+  const nm = String(total % 60).padStart(2, '0')
+  return `${nh}:${nm}`
+}
+
 export function SchedulePage({
   user,
   classes,
@@ -73,6 +93,13 @@ export function SchedulePage({
   const canManage = user.role === 'ADMIN' || user.role === 'TEACHER'
   const canMarkAttendance =
     user.role === 'ADMIN' || user.role === 'TEACHER' || user.role === 'ASSISTANT'
+
+  const manageableClasses = useMemo(() => {
+    if (isAdmin) return classes
+    const myName = user.fullName.trim().toLowerCase()
+    const owned = classes.filter((c) => c.teacher.trim().toLowerCase() === myName)
+    return owned.length > 0 ? owned : classes
+  }, [classes, isAdmin, user.fullName])
 
   const [weekOffset, setWeekOffset] = useState(0)
   const [items, setItems] = useState<ScheduleItem[]>([])
@@ -142,6 +169,17 @@ export function SchedulePage({
     }
   }, [monday, reloadKey, onNotify])
 
+  useEffect(() => {
+    const onDataChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ scope?: string }>).detail
+      if (!detail?.scope || detail.scope === 'schedule') {
+        setReloadKey((k) => k + 1)
+      }
+    }
+    window.addEventListener('eduroom:data-changed', onDataChanged)
+    return () => window.removeEventListener('eduroom:data-changed', onDataChanged)
+  }, [])
+
   const selectedSessionId = selectedSession?.id ?? null
 
   useEffect(() => {
@@ -166,7 +204,7 @@ export function SchedulePage({
   }, [selectedSessionId, detailTab, canMarkAttendance, onNotify])
 
   const openCreateModal = () => {
-    setClassId(classes[0]?.id ?? '')
+    setClassId(manageableClasses[0]?.id ?? '')
     setTitle('')
     setDate(todayIso)
     setStartTime('08:30')
@@ -581,7 +619,7 @@ export function SchedulePage({
               <label className="form-field">
                 <span>Lớp học</span>
                 <select value={classId} onChange={(e) => setClassId(e.target.value)} required>
-                  {classes.map((cls) => (
+                  {manageableClasses.map((cls) => (
                     <option key={cls.id} value={cls.id}>
                       {cls.title} ({cls.grade})
                     </option>
@@ -620,24 +658,94 @@ export function SchedulePage({
               </div>
 
               <div className="form-row">
-                <label className="form-field">
-                  <span>Giờ bắt đầu</span>
-                  <input
-                    type="time"
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    required
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Giờ kết thúc</span>
-                  <input
-                    type="time"
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    required
-                  />
-                </label>
+                <div className="form-field">
+                  <span>Giờ bắt đầu (24h)</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 6, alignItems: 'center' }}>
+                    <select
+                      aria-label="Giờ bắt đầu"
+                      value={splitTimeParts(startTime)[0]}
+                      onChange={(e) => {
+                        const nextStart = `${e.target.value}:${splitTimeParts(startTime)[1]}`
+                        setStartTime(nextStart)
+                        if (minutesBetween(nextStart, endTime) <= 0) {
+                          setEndTime(addMinutesToTime(nextStart, 90))
+                        }
+                      }}
+                    >
+                      {HOURS_24.map((h) => (
+                        <option key={h} value={h}>
+                          {h} giờ
+                        </option>
+                      ))}
+                    </select>
+                    <span style={{ fontWeight: 700, opacity: 0.6 }}>:</span>
+                    <select
+                      aria-label="Phút bắt đầu"
+                      value={splitTimeParts(startTime)[1]}
+                      onChange={(e) => {
+                        const nextStart = `${splitTimeParts(startTime)[0]}:${e.target.value}`
+                        setStartTime(nextStart)
+                        if (minutesBetween(nextStart, endTime) <= 0) {
+                          setEndTime(addMinutesToTime(nextStart, 90))
+                        }
+                      }}
+                    >
+                      {MINUTES_STEP5.map((m) => (
+                        <option key={m} value={m}>
+                          {m} phút
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="form-field">
+                  <span>Giờ kết thúc (24h)</span>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 6, alignItems: 'center' }}>
+                    <select
+                      aria-label="Giờ kết thúc"
+                      value={splitTimeParts(endTime)[0]}
+                      onChange={(e) => setEndTime(`${e.target.value}:${splitTimeParts(endTime)[1]}`)}
+                    >
+                      {HOURS_24.map((h) => (
+                        <option key={h} value={h}>
+                          {h} giờ
+                        </option>
+                      ))}
+                    </select>
+                    <span style={{ fontWeight: 700, opacity: 0.6 }}>:</span>
+                    <select
+                      aria-label="Phút kết thúc"
+                      value={splitTimeParts(endTime)[1]}
+                      onChange={(e) => setEndTime(`${splitTimeParts(endTime)[0]}:${e.target.value}`)}
+                    >
+                      {MINUTES_STEP5.map((m) => (
+                        <option key={m} value={m}>
+                          {m} phút
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-field">
+                <span>Thời lượng nhanh</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {QUICK_DURATIONS.map((mins) => {
+                    const active = minutesBetween(startTime, endTime) === mins
+                    return (
+                      <button
+                        key={mins}
+                        type="button"
+                        className={`button ${active ? 'button-primary' : 'button-muted'}`}
+                        style={{ padding: '5px 10px', fontSize: 12 }}
+                        onClick={() => setEndTime(addMinutesToTime(startTime, mins))}
+                      >
+                        {mins} phút
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
               <div className="modal-actions">

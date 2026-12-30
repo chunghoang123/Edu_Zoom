@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
+import { AiAssistantChatbox } from './components/AiAssistantChatbox'
 import { ClassDetailModal } from './components/ClassDetailModal'
 import { CreateClassModal } from './components/CreateClassModal'
 import { HelpModal } from './components/HelpModal'
@@ -60,6 +61,7 @@ import type {
   TodoItem,
 } from './types'
 import './App.css'
+import './styles/ai-chatbox.css'
 
 const dayLabels = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']
 
@@ -649,6 +651,19 @@ function App() {
         currentRole={session.user.role}
         onClose={() => setHelpOpen(false)}
       />
+
+      {(session.user.role === 'ADMIN' ||
+        session.user.role === 'TEACHER' ||
+        session.user.role === 'ASSISTANT') && (
+        <AiAssistantChatbox
+          user={session.user}
+          classes={classes}
+          activeOrgId={session.organizations[0]?.id}
+          onReloadData={reloadData}
+          onNavigate={setPage}
+          onNotify={notify}
+        />
+      )}
 
       {toast && <Toast message={toast} onClose={() => setToast(null)} />}
     </div>

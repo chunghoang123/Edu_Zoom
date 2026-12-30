@@ -427,6 +427,42 @@ export async function downloadAuthenticatedBlob(
   }
 }
 
+const authenticatedObjectUrlCache = new Map<string, string>()
+
+export async function fetchAuthenticatedObjectUrl(
+  path: string,
+  allowRetry = true,
+): Promise<string> {
+  const cached = authenticatedObjectUrlCache.get(path)
+  if (cached) return cached
+
+  const headers = new Headers()
+  const sentToken = accessToken
+  if (sentToken) {
+    headers.set('Authorization', `Bearer ${sentToken}`)
+  }
+
+  const targetUrl =
+    path.startsWith('http://') || path.startsWith('https://')
+      ? path
+      : `${BASE_URL}${normalizeApiPath(path)}`
+
+  const response = await fetch(targetUrl, { method: 'GET', headers })
+  if (response.status === 401 && allowRetry && refreshToken) {
+    const refreshed = await refreshAccessToken()
+    if (refreshed) {
+      return fetchAuthenticatedObjectUrl(path, false)
+    }
+  }
+  if (!response.ok) {
+    throw await parseError(response)
+  }
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  authenticatedObjectUrlCache.set(path, objectUrl)
+  return objectUrl
+}
+
 // ---------------------------------------------------------------------------
 // Xác thực, Hồ sơ cá nhân & Quản trị người dùng
 // ---------------------------------------------------------------------------
@@ -1530,4 +1566,38 @@ export function fetchAuditLogs(page = 0, size = 100, organizationId?: number | n
 /** Danh sách consent thuộc một tổ chức cho trang quản trị tổ chức (org-ADMIN hoặc ADMIN hệ thống). */
 export function fetchOrgConsents(organizationId: number): Promise<ConsentItem[]> {
   return request<ConsentItem[]>(`/consents/organization/${organizationId}`)
+}
+
+// ---------------------------------------------------------------------------
+// Trợ lý AI (NVIDIA NIM / Qwen 4 proxy)
+// ---------------------------------------------------------------------------
+
+export interface AiStatusResponse {
+  configured: boolean
+  provider: string
+  model: string
+}
+
+export interface AiChatResponse {
+  content: string
+  model: string
+  provider: string
+}
+
+export function fetchAiStatus(): Promise<AiStatusResponse> {
+  return request<AiStatusResponse>('/ai/status')
+}
+
+export function requestAiChat(payload: {
+  systemPrompt: string
+  prompt: string
+  model?: string
+  apiKey?: string
+  temperature?: number
+  maxTokens?: number
+}): Promise<AiChatResponse> {
+  return request<AiChatResponse>('/ai/chat', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
 }
